@@ -101,8 +101,12 @@ test suite, selected by `--backend native`.
 
 - **Closures:** environment struct (captured values, owned) + code pointer; a
   closure value is two words. Non-capturing lambdas stay one code pointer.
-- **Classes:** object header + vtable pointer; single inheritance lays fields out
-  prefix-compatible; interfaces use Rux-style (data, table) pairs.
+- **Classes:** object header (reference count, class id); single inheritance
+  lays fields out prefix-compatible. Implemented with whole-program dispatch
+  instead of a vtable pointer: class ids are numbered depth-first, and a call
+  to a replaced method goes through a generated dispatcher that tests id
+  ranges and calls each replacement directly (`JUX-NATIVE-PHASE1.md` §2).
+  Interfaces use Rux-style (data, table) pairs, or the same dispatch.
 - **Exceptions:** functions that may throw return an outcome; `try`/`catch` is a
   branch on it. C++ exceptions are caught in generated shims (section 5).
 - **Generics:** monomorphized by default; in size mode, types with the same
@@ -381,8 +385,11 @@ targets.
    integer family, pointer-sized `int`, Jux's panic wording, all checked by
    parity tests against the default build); ~~constants~~ (done, folded at
    compile time); ~~structs and records~~ (done: value semantics, methods,
-   all constructor forms, `with`, `==`, printing); static fields (with
-   classes); enums and `match`, generics, classes and virtual calls,
+   all constructor forms, `with`, `==`, printing); ~~classes and virtual
+   calls~~ (done: single inheritance, abstract methods, `super`, type tests;
+   dispatch by class-id range instead of tables, see `JUX-NATIVE-PHASE1.md`
+   §2; objects not freed until ownership drops land); interfaces; static
+   fields; enums and `match`, generics,
    annotations (section 6a); ownership drops; RC with count elision;
    `pointer<T>` with volatile access; register allocation.
 3. **Runtime and std:** allocator, strings, collections, I/O, all in Jux.

@@ -1,0 +1,173 @@
+// Classes: reference types, single inheritance, virtual methods.
+
+abstract class Shape {
+    String name;
+
+    Shape(String name) {
+        this.name = name;
+    }
+
+    abstract int area();
+
+    String kind() {
+        return "shape";
+    }
+
+    String super_kind() {
+        return "figure";
+    }
+
+    void describe() {
+        print($"${name} is a ${kind()} of area ${area()}");
+    }
+}
+
+class Rect extends Shape {
+    int w;
+    int h;
+
+    Rect(int w, int h) {
+        super("rect");
+        this.w = w;
+        this.h = h;
+    }
+
+    Rect(int side) {
+        this(side, side);
+        name = "square";
+    }
+
+    int area() {
+        return w * h;
+    }
+
+    @Override
+    String kind() {
+        return "rectangle";
+    }
+}
+
+class Circle extends Shape {
+    int r;
+
+    Circle(int r) {
+        super("circle");
+        this.r = r;
+    }
+
+    int area() {
+        return 3 * r * r;
+    }
+}
+
+class Ring extends Circle {
+    int hole;
+
+    Ring(int r, int hole) {
+        super(r);
+        this.hole = hole;
+        name = "ring";
+    }
+
+    @Override
+    int area() {
+        return super.area() - 3 * hole * hole;
+    }
+
+    @Override
+    String kind() {
+        return "ring";
+    }
+
+    void family() {
+        print("a " + kind() + " is a " + super.kind() + ", and a " + super_kind());
+    }
+}
+
+class Counter {
+    int count = 10;
+    int step = 1;
+
+    void bump() {
+        count += step;
+    }
+
+    static Counter starting(int at) {
+        Counter c = new Counter();
+        c.count = at;
+        return c;
+    }
+}
+
+class Node {
+    int value;
+    Node? next;
+
+    Node(int value, Node? next) {
+        this.value = value;
+        this.next = next;
+    }
+}
+
+int total(Shape s) {
+    return s.area();
+}
+
+void bumpTwice(Counter c) {
+    c.bump();
+    c.bump();
+}
+
+int sum(Node? list) {
+    int s = 0;
+    Node? n = list;
+    while (n != null) {
+        s += n.value;
+        n = n.next;
+    }
+    return s;
+}
+
+void main() {
+    // Virtual calls through the base type.
+    Shape a = new Rect(2, 3);
+    Shape b = new Rect(4);
+    Shape c = new Circle(2);
+    Shape d = new Ring(3, 1);
+    a.describe();
+    b.describe();
+    c.describe();
+    d.describe();
+    print(total(a) + total(b) + total(c) + total(d));
+    Ring ring = new Ring(5, 2);
+    ring.family();
+
+    // Type tests.
+    print(a => Rect);
+    print(c => Rect);
+    print(d => Circle);
+    if (d => Ring r) {
+        print(r.hole);
+    }
+
+    // References: assignment and passing share one object.
+    Counter k = new Counter();
+    Counter same = k;
+    same.bump();
+    bumpTwice(k);
+    print(k.count);
+    print(same == k);
+    print(new Counter() == k);
+    var s = Counter.starting(40);
+    s.step = 2;
+    s.bump();
+    print(s.count);
+
+    // Nullable references.
+    Node? list = new Node(1, new Node(2, new Node(3, null)));
+    print(sum(list));
+    print(sum(null));
+    Node? none = null;
+    print(none == null);
+    print(list != null);
+}

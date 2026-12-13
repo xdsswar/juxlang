@@ -57,9 +57,10 @@ Phase 1 compiles programs made of **top-level functions** using:
 | Locals | typed and `var` declarations, `final`, assignment, `+= -= *= /= %= &= \|= ^= <<= >>=`, `++`/`--` prefix and postfix |
 | Expressions | integer, `char`, bool and string literals (`L b s u ub us uL` suffixes), `+ - * / %`, `+% -% *% <<% >>%`, `& \| ^ ~ << >>`, `== != < <= > >=`, `&& \|\| !` (short-circuit), `?:`, integer casts, calls |
 | Structs and records | fields of any type above or another struct or record (nested by value), methods (instance and `static`, overloads, calling each other by bare name), struct constructors with field initializers and `this(...)`, struct construction from all fields in order, record canonical, compact and additional constructors, `record.with(field: value)`, `==`/`!=`, `print`, `@layout(c)` |
+| Classes | fields of any type above (a struct by value, another class by reference), field initializers, constructors with overloads, `this(...)` and `super(...)` (or the parent's no-argument constructor implied), the implied constructor of a class without any, instance and `static` methods, single inheritance with `extends`, `abstract` classes and methods, replacing a method in a subclass (`@Override`), `final` and `private` methods, `super.method()`, nullable class types (`Node?`), `null`, `==`/`!=` by identity, type tests `x => C` with or without a binder, `print` as `Name@0x<address>` |
 | Anonymous structs | `{ int x, int y }` as a local, field, parameter or result type; values in full form (`{ int x = 1, var s = "a" }`) and by field names where the place gives the type (`{ x: 1, y: 2 }`, also for named structs and records); printed as `{ x: 1, y: 2 }` (`JUX-ANONYMOUS-STRUCTS.md`) |
 | Statements | `if`/`else if`/`else`, `while`, `do`/`while`, C-style `for`, `break`/`continue` with or without labels, `return`, blocks, `unsafe { }` |
-| Output | `print(x)` of an integer, `char` (as UTF-8), `bool`, `String`, struct or record; string interpolation (`$x`, `${expr}`) and `+` concatenation inside `print` |
+| Output | `print(x)` of an integer, `char` (as UTF-8), `bool`, `String`, struct, record or object; string interpolation (`$x`, `${expr}`) and `+` concatenation inside `print` |
 
 **`int` and `uint` are pointer-sized**, as Jux defines them (they are
 `isize`/`usize` in the Rust backend): 64 bits on x86-64, 32 bits on a 32-bit
@@ -101,6 +102,27 @@ declaration order at natural alignment, which is C layout, so `@layout(c)`
 costs nothing extra. Printing and `==` are generated once per type, only
 when used. String `==` compares length and bytes (`__jux_str_eq`).
 
+**Classes are references.** Assignment and passing share one object, `==`
+compares identity, and a nullable class type holds `null` (address 0). An
+object lives on the heap, zeroed by `__jux_alloc`: a reference count
+(reserved), the class id, then the fields, the root class's first. A
+subclass starts with its parent's layout, so a `Rect` is a `Shape` at the
+same address. Class ids are numbered depth-first, so a class and its
+subclasses hold one range and `x => C` is one range check.
+
+A call reaches a replaced method **without a table**. The whole program is
+known, so a call whose receiver's static type has no subclass replacing the
+method is a direct call. Otherwise it calls a dispatcher generated once per
+(static type, method), which reads the class id and calls the most derived
+replacement directly. No function addresses, indirect calls or relocated
+tables are needed.
+
+**Objects are not freed yet.** The reference count is in the header, but
+nothing reads it: an object lives until the program ends. Freeing at the
+last reference, and `drop { }`, come with ownership drops (§10). Programs
+that build many short-lived objects therefore use more memory than in the
+default build.
+
 **Printing allocates nothing.** `print($"x = ${x}")` and `print("a" + n)` are
 written piece by piece: literal pieces are merged at compile time, values are
 formatted on the stack.
@@ -113,8 +135,9 @@ hello.jux:1:1: [E0909] error: the native backend does not support classes yet
 ```
 
 One run lists every unsupported spot. `E0909` is in the master catalog
-(`JUX-DIAGNOSTICS-ADDENDUM.md` §D.4). Not yet supported: classes,
-enums, interfaces, fields and statics, arrays, strings built at run time,
+(`JUX-DIAGNOSTICS-ADDENDUM.md` §D.4). Not yet supported: interfaces, generic
+classes, static fields, class operators, properties, `drop` and `init`
+blocks, casts between classes, enums, arrays, strings built at run time,
 floating point, pointers, lambdas, `switch`, exceptions, generics,
 the standard library, `@extern`, and every target but `windows-x86_64`.
 
@@ -231,6 +254,8 @@ RVA next    .rdata  (INITIALIZED_DATA | READ): data, then the import address
 | `__jux_str_eq(a, b)` | same length and bytes (same datum: equal at once) | |
 | `__jux_write_bool(b)` | `true` / `false` | |
 | `__jux_panic(msg)` | `panic: <msg>\n` to stderr, exit 101 | `ExitProcess` |
+| `__jux_alloc(size)` | zeroed heap memory; stops the program with `out of memory` when there is none | `GetProcessHeap`, `HeapAlloc` |
+| `__jux_write_hex(v)` | `0x` and lowercase hex digits (an object's address) | |
 
 They are LIR functions compiled with the program and pruned like its own
 code. No C runtime is linked; the only import is `kernel32.dll`.
@@ -272,9 +297,11 @@ memory is the figure the program controls. `examples/native/basics.jux`
 
 Done so far: the full integer family (unsigned types, pointer-sized `int`),
 `char`, Jux's exact panic wording with source locations, and top-level
-constants, structs and records, and anonymous structs (all in this document). Module-level
-mutable state is class `static` fields in Jux, so it comes with classes.
-Remaining: classes, enums and `match` through a HIR layer
+constants, structs and records, anonymous structs, and classes with
+inheritance and virtual calls (all in this document). Next: interfaces and
+static fields (module-level mutable state, which needs a writable data
+section in `juxc-object` and `juxc-link`). Remaining: enums and `match`
+through a HIR layer
 (`juxc-hir`, Rux `Ir/Hir`), ownership drops and reference counting
 (`JUX-NATIVE-BACKEND-STUDY.md` §6), the `pointer<T>` syntax, register
 allocation, and mem2reg.

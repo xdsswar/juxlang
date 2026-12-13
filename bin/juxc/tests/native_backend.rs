@@ -140,10 +140,10 @@ fn division_by_zero_panics_with_its_site() {
 #[test]
 fn unsupported_constructs_are_e0909() {
     let (out, exe) =
-        scratch("unsupported", "class Point { int x = 0; }\npublic void main() {\n    double d = 1.5;\n    print(d);\n}\n");
+        scratch("unsupported", "interface Shape { int area(); }\npublic void main() {\n    double d = 1.5;\n    print(d);\n}\n");
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1));
-    assert!(err.contains("[E0909] error: the native backend does not support classes yet"), "{err}");
+    assert!(err.contains("[E0909] error: the native backend does not support interfaces yet"), "{err}");
     assert!(err.contains("the type `double`"), "{err}");
     assert!(!exe.exists());
 }
@@ -151,4 +151,9 @@ fn unsupported_constructs_are_e0909() {
 #[test]
 fn anonymous_structs_match_the_default_backend() {
     parity("anon");
+}
+
+#[test]
+fn classes_match_the_default_backend() {
+    parity("classes");
 }

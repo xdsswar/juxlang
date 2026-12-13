@@ -17,6 +17,8 @@
 //! | `__jux_str_eq(a, b)` | two strings hold the same bytes |
 //! | `__jux_write_bool(b)` | write `true` / `false` to stdout |
 //! | `__jux_panic(msg)` | write `panic: <msg>` to stderr, exit 101 |
+//! | `__jux_alloc(size)` | zeroed heap memory from the process heap; stops the program when there is none |
+//! | `__jux_write_hex(v)` | write `0x` and an unsigned value in lowercase hex to stdout |
 //!
 //! See `Architecture/JUX-NATIVE-PHASE1.md` §7.
 
@@ -31,6 +33,8 @@ pub const WRITE_CHAR: &str = "__jux_write_char";
 pub const STR_EQ: &str = "__jux_str_eq";
 pub const WRITE_BOOL: &str = "__jux_write_bool";
 pub const PANIC: &str = "__jux_panic";
+pub const ALLOC: &str = "__jux_alloc";
+pub const WRITE_HEX: &str = "__jux_write_hex";
 
 /// `STD_OUTPUT_HANDLE` / `STD_ERROR_HANDLE` as `GetStdHandle` takes them.
 pub const STDOUT: i64 = -11;
@@ -60,6 +64,10 @@ pub fn add_shims(module: &mut Module, main: &str, main_returns: bool) {
     module.functions.push(write_u64());
     module.functions.push(write_char());
     module.functions.push(str_eq());
+    let oom = module.intern_str("out of memory");
+    module.functions.push(alloc(oom));
+    let hex = module.add_data(b"0x0123456789abcdef".to_vec());
+    module.functions.push(write_hex(hex));
     let (t, f) = (module.intern_str("true"), module.intern_str("false"));
     let mut b = FunctionBuilder::new(WRITE_BOOL, vec![Ty::I8], None);
     let (yes, no) = (b.new_block(), b.new_block());
@@ -189,6 +197,75 @@ fn write_i64(minus: juxc_lir::DataId) -> juxc_lir::Function {
     let x = b.bin(BinOp::Xor, Ty::I64, v, m, None);
     let abs = b.bin(BinOp::Sub, Ty::U64, x, m, None);
     b.call(Callee::Func(WRITE_U64.into()), vec![abs], None);
+    b.terminate(Term::Ret(None));
+    b.finish()
+}
+
+/// `HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size)`; a null result
+/// stops the program.
+fn alloc(oom: juxc_lir::DataId) -> juxc_lir::Function {
+    const HEAP_ZERO_MEMORY: i64 = 8;
+    let mut b = FunctionBuilder::new(ALLOC, vec![Ty::U64], Some(Ty::Ptr));
+    let size = b.param(0);
+    let heap = b.call(k32("GetProcessHeap"), vec![], Some(Ty::Ptr)).unwrap();
+    let flags = b.konst(HEAP_ZERO_MEMORY);
+    let p = b.call(k32("HeapAlloc"), vec![heap, flags, size], Some(Ty::Ptr)).unwrap();
+    let zero = b.konst(0);
+    let null = b.cmp(CmpOp::Eq, p, zero);
+    let (fail, ok) = (b.new_block(), b.new_block());
+    b.terminate(Term::Branch { cond: null, then: fail, other: ok });
+    b.switch_to(fail);
+    let m = b.data_addr(oom);
+    b.call(Callee::Func(PANIC.into()), vec![m], None);
+    b.terminate(Term::Unreachable);
+    b.switch_to(ok);
+    b.terminate(Term::Ret(Some(p)));
+    b.finish()
+}
+
+/// `0x` then the hex digits without leading zeros (at least one), right to
+/// left into a stack buffer, then one write. `digits` holds the raw bytes `0x0123...f`.
+fn write_hex(digits: juxc_lir::DataId) -> juxc_lir::Function {
+    let mut b = FunctionBuilder::new(WRITE_HEX, vec![Ty::U64], None);
+    let v = b.param(0);
+    let buf = b.alloca(24);
+    let pos = b.alloca(8);
+    let rest = b.alloca(8);
+    let table = b.data_addr(digits);
+    let zero = b.konst(0);
+    let four = b.konst(4);
+    let mask = b.konst(15);
+    let one = b.konst(1);
+    let size = b.konst(24);
+    b.store(Ty::U64, rest, v);
+    b.store(Ty::U64, pos, size);
+    let (body, done) = (b.new_block(), b.new_block());
+    b.terminate(Term::Jump(body));
+    b.switch_to(body);
+    let p0 = b.load(Ty::U64, pos);
+    let p = b.bin(BinOp::Sub, Ty::U64, p0, one, None);
+    b.store(Ty::U64, pos, p);
+    let u = b.load(Ty::U64, rest);
+    let d = b.bin(BinOp::And, Ty::U64, u, mask, None);
+    // Skip the `0x` at the start of the table.
+    let skip = b.konst(2);
+    let at_d = b.bin(BinOp::Add, Ty::Ptr, table, skip, None);
+    let at_d = b.bin(BinOp::Add, Ty::Ptr, at_d, d, None);
+    let c = b.load(Ty::U8, at_d);
+    let at = b.bin(BinOp::Add, Ty::Ptr, buf, p, None);
+    b.store(Ty::U8, at, c);
+    let q = b.bin(BinOp::Shr, Ty::U64, u, four, None);
+    b.store(Ty::U64, rest, q);
+    let more = b.cmp(CmpOp::Ne, q, zero);
+    b.terminate(Term::Branch { cond: more, then: body, other: done });
+    b.switch_to(done);
+    let out = b.konst(STDOUT);
+    let two = b.konst(2);
+    b.call(Callee::Func(WRITE.into()), vec![out, table, two], None);
+    let p = b.load(Ty::U64, pos);
+    let start = b.bin(BinOp::Add, Ty::Ptr, buf, p, None);
+    let len = b.bin(BinOp::Sub, Ty::U64, size, p, None);
+    b.call(Callee::Func(WRITE.into()), vec![out, start, len], None);
     b.terminate(Term::Ret(None));
     b.finish()
 }

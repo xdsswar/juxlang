@@ -20,7 +20,7 @@ use juxc_ast::{ClassDecl, Expr, FnDecl, FnModifier, RecordDecl, TypeRef};
 use juxc_lir::{BinOp, Callee, CmpOp, FunctionBuilder, Reg, Term, Ty};
 use juxc_source::Span;
 
-use super::{Body, FnCx, JTy, Local, Lowerer, Sig, Skip, R};
+use super::{Body, FnCx, JTy, Local, Lowerer, Owner, Sig, Skip, R};
 
 pub(super) enum AggDecl<'s> {
     Struct(&'s ClassDecl),
@@ -310,7 +310,7 @@ impl<'s> Lowerer<'s> {
                 MemberBody::RecordCanonical(b) => Body::RecordCanonical(b),
                 MemberBody::RecordExtra(b) => Body::RecordExtra(b),
             };
-            self.lower_body(&sig, &params, Some(id), body);
+            self.lower_body(&sig, &params, Owner::Agg(id), body);
         }
     }
 
@@ -346,6 +346,11 @@ impl<'s> Lowerer<'s> {
                 JTy::Agg(j) => {
                     let f = self.show_fn(*j);
                     b.call(Callee::Func(f), vec![addr], None);
+                }
+                JTy::Obj(_) | JTy::Null => {
+                    let x = b.load(Ty::Ptr, addr);
+                    let f = self.show_obj_fn();
+                    b.call(Callee::Func(f), vec![x], None);
                 }
                 t => {
                     let x = b.load(t.lir(), addr);
@@ -504,6 +509,13 @@ impl FnCx<'_, '_> {
 
     /// A field of the receiver named `name`, inside a method or constructor.
     pub(super) fn this_field(&mut self, name: &str) -> Option<Place> {
+        if let Some(cls) = self.cls {
+            let this = self.this?;
+            let f = self.lw.classes[cls as usize].field(name)?;
+            let (ty, off) = (f.ty, f.offset);
+            let addr = field_addr(&mut self.b, this, off);
+            return Some(Place { addr, ty, mem: ty.lir() });
+        }
         let (this, id) = (self.this?, self.agg?);
         let a = &self.lw.aggs[id as usize];
         let f = a.field(name)?;
@@ -514,8 +526,11 @@ impl FnCx<'_, '_> {
 
     /// The static type of field `name` of the receiver, without code.
     pub(super) fn this_field_ty(&self, name: &str) -> Option<JTy> {
-        let id = self.agg?;
         self.this?;
+        if let Some(cls) = self.cls {
+            return self.lw.classes[cls as usize].field(name).map(|f| f.ty);
+        }
+        let id = self.agg?;
         self.lw.aggs[id as usize].field(name).map(|f| f.ty)
     }
 
