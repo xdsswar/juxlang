@@ -28,14 +28,13 @@
 //! call site knows every method it can reach. A method no subclass of the
 //! receiver's static type replaces is called directly. Otherwise the call
 //! goes to a generated dispatcher, one per (static type, method), that reads
-//! the class id and calls the right method directly, most derived first:
+//! the class id and calls the right method directly (`ifaces.rs`):
 //!
 //! ```text
 //! jux$virt$Shape$area$(this): id = this.cid
-//!     if 3 <= id <= 3: return jux$Ring$area$(this)
-//!     if 2 <= id <= 3: return jux$Circle$area$(this)
-//!     if 1 <= id <= 1: return jux$Rect$area$(this)
-//!     unreachable                     (Shape.area is abstract)
+//!     if id == 1: return jux$Rect$area$(this)
+//!     if id == 2: return jux$Circle$area$(this)
+//!     return jux$Ring$area$(this)
 //! ```
 //!
 //! Nothing needs a function address, an indirect call or a relocated table,
@@ -48,11 +47,12 @@ use juxc_lir::{Callee, CmpOp, FunctionBuilder, Reg, Term, Ty};
 use juxc_source::Span;
 
 use super::aggs::{field_addr, Field, Place};
+use super::ifaces::Recv;
 use super::{Body, FnCx, JTy, Lowerer, Owner, Sig, Skip, R};
 
 /// Bytes before the first field: reference count and class id.
 pub(super) const HEADER: u32 = 16;
-const CID_OFFSET: i64 = 8;
+pub(super) const CID_OFFSET: i64 = 8;
 
 /// A method a class declares.
 #[derive(Clone)]
@@ -83,6 +83,8 @@ pub(super) struct Class<'s> {
     /// Methods the class declares, by name.
     pub methods: HashMap<String, Vec<Meth>>,
     pub ctors: Vec<Sig>,
+    /// Interfaces the class names in `implements`.
+    pub implements: Vec<u16>,
     /// Static fields, in declaration order.
     pub statics: Vec<super::statics::Static<'s>>,
     /// The initializer function, when the statics need code at run time.
@@ -130,7 +132,6 @@ impl<'s> Lowerer<'s> {
     pub(super) fn declare_class(&mut self, d: &'s ClassDecl) {
         let unsupported = [
             (!d.generic_params.is_empty(), "generic classes"),
-            (!d.implements.is_empty(), "interfaces"),
             (!d.operators.is_empty(), "operator overloads"),
             (!d.properties.is_empty(), "properties"),
             (!d.init_blocks.is_empty(), "`init` blocks"),
@@ -162,6 +163,7 @@ impl<'s> Lowerer<'s> {
             laid: Laid::Todo,
             methods: HashMap::new(),
             ctors: Vec::new(),
+            implements: Vec::new(),
             statics: Vec::new(),
             clinit: None,
         });
@@ -181,6 +183,22 @@ impl<'s> Lowerer<'s> {
                     _ => {
                         let what = format!("classes extending `{}`", super::type_text(ext));
                         self.unsupported(ext.span, &what);
+                        self.classes[id as usize].laid = Laid::Failed;
+                    }
+                }
+            }
+        }
+        for id in 0..self.classes.len() as u16 {
+            let d = self.classes[id as usize].decl;
+            for imp in &d.implements {
+                let iname = imp.name.segments.last().map(|s| s.text.as_str()).unwrap_or("");
+                match self.iface_ids.get(iname) {
+                    Some(&i) if imp.generic_args.is_empty() && self.ifaces[i as usize].ok => {
+                        self.classes[id as usize].implements.push(i)
+                    }
+                    _ => {
+                        let what = format!("classes implementing `{}`", super::type_text(imp));
+                        self.unsupported(imp.span, &what);
                         self.classes[id as usize].laid = Laid::Failed;
                     }
                 }
@@ -327,7 +345,8 @@ impl<'s> Lowerer<'s> {
     }
 
     /// Methods named `name` visible on class `id`: its own and inherited
-    /// ones, the nearest declaration of each signature.
+    /// ones, the nearest declaration of each signature, then those of the
+    /// interfaces it implements (their `default` and abstract methods).
     pub(super) fn class_methods(&self, id: u16, name: &str) -> Vec<(u16, Meth)> {
         let mut out: Vec<(u16, Meth)> = Vec::new();
         let mut at = Some(id);
@@ -339,71 +358,14 @@ impl<'s> Lowerer<'s> {
             }
             at = self.classes[c as usize].parent;
         }
+        for i in self.class_ifaces(id) {
+            for m in self.ifaces[i as usize].methods.get(name).into_iter().flatten() {
+                if !out.iter().any(|(_, o)| o.key == m.key) {
+                    out.push((id, m.clone()));
+                }
+            }
+        }
         out
-    }
-
-    /// The symbol a call of `meth` on a receiver of
-    /// static class `stat` reaches: the method itself, or a dispatcher when
-    /// a subclass of `stat` replaces it.
-    pub(super) fn dispatch(&mut self, stat: u16, meth: &Meth) -> String {
-        if !meth.virt {
-            return meth.sig.symbol.clone();
-        }
-        let (lo, hi) = (self.classes[stat as usize].cid, self.classes[stat as usize].last);
-        let mut overrides: Vec<(u32, u32, u32, String)> = self
-            .classes
-            .iter()
-            .filter(|c| c.ok() && c.cid > lo && c.cid <= hi)
-            .filter_map(|c| {
-                let m = c.methods.values().flatten().find(|m| m.key == meth.key)?;
-                (!m.is_abstract).then(|| (c.depth, c.cid, c.last, m.sig.symbol.clone()))
-            })
-            .collect();
-        if overrides.is_empty() {
-            return meth.sig.symbol.clone();
-        }
-        let symbol = format!("jux$virt${}${}", self.classes[stat as usize].name, meth.key);
-        if !self.generated.insert(symbol.clone()) {
-            return symbol;
-        }
-        // Most derived first: a deeper class's range sits inside its
-        // ancestors' ranges.
-        overrides.sort_by_key(|o| std::cmp::Reverse(o.0));
-        let sig = &meth.sig;
-        let mut b = FunctionBuilder::new(&symbol, sig.lir_params(), sig.lir_ret());
-        let args: Vec<Reg> = (0..sig.lir_params().len()).map(|i| b.param(i)).collect();
-        let this = args[usize::from(sig.ret.and_then(JTy::agg).is_some())];
-        let at = b.konst(CID_OFFSET);
-        let addr = b.bin(juxc_lir::BinOp::Add, Ty::Ptr, this, at, None);
-        let cid = b.load(Ty::U64, addr);
-        let ret = sig.lir_ret();
-        let call = |b: &mut FunctionBuilder, target: &str| {
-            let r = b.call(Callee::Func(target.to_string()), args.clone(), ret);
-            b.terminate(Term::Ret(r));
-        };
-        for (_, first, last, target) in &overrides {
-            let (hit, miss) = (b.new_block(), b.new_block());
-            let cond = if first == last {
-                let k = b.konst(*first as i64);
-                b.cmp(CmpOp::Eq, cid, k)
-            } else {
-                let (k1, k2) = (b.konst(*first as i64), b.konst(*last as i64));
-                let ge = b.cmp(CmpOp::UGe, cid, k1);
-                let le = b.cmp(CmpOp::ULe, cid, k2);
-                b.bin(juxc_lir::BinOp::And, Ty::U8, ge, le, None)
-            };
-            b.terminate(Term::Branch { cond, then: hit, other: miss });
-            b.switch_to(hit);
-            call(&mut b, target);
-            b.switch_to(miss);
-        }
-        if meth.is_abstract {
-            b.terminate(Term::Unreachable);
-        } else {
-            call(&mut b, &meth.sig.symbol);
-        }
-        self.module.functions.push(b.finish());
-        symbol
     }
 
     /// The function that writes an object as `Name@0x<address>`, by its
@@ -454,17 +416,17 @@ impl FnCx<'_, '_> {
     /// One of the methods `cands` visible on class `stat`, by the
     /// arguments; with `virt`, the symbol that also reaches replacements in
     /// subclasses of `stat`.
-    pub(super) fn pick_meth(&mut self, stat: u16, cands: Vec<(u16, Meth)>, args: &[Expr], span: Span, virt: bool) -> R<Sig> {
-        let sigs: Vec<Sig> = cands.iter().map(|(_, m)| m.sig.clone()).collect();
+    pub(super) fn pick_meth(&mut self, recv: Recv, cands: Vec<Meth>, args: &[Expr], span: Span, virt: bool) -> R<Sig> {
+        let sigs: Vec<Sig> = cands.iter().map(|m| m.sig.clone()).collect();
         let what = "calling this method with these arguments";
         let sig = self.pick(sigs, args, span, what)?;
-        let (_, meth) = cands.into_iter().find(|(_, m)| m.sig.symbol == sig.symbol).expect("picked from these");
+        let meth = cands.into_iter().find(|m| m.sig.symbol == sig.symbol).expect("picked from these");
         if meth.is_abstract && !virt {
             return self.skip(span, "calling an abstract method through `super`");
         }
         let mut sig = sig;
         if virt {
-            sig.symbol = self.lw.dispatch(stat, &meth);
+            sig.symbol = self.lw.dispatch(recv, &meth);
         }
         Ok(sig)
     }
@@ -560,7 +522,13 @@ impl FnCx<'_, '_> {
     /// is no class.
     pub(super) fn type_test(&mut self, obj: Reg, id: u16) -> Reg {
         self.ensure_init(id);
-        let (lo, hi) = (self.lw.classes[id as usize].cid, self.lw.classes[id as usize].last);
+        let range = (self.lw.classes[id as usize].cid, self.lw.classes[id as usize].last);
+        self.class_id_in(obj, &[range])
+    }
+
+    /// Whether the object at `obj` (not `null`) has a class id in one of
+    /// `ranges`.
+    pub(super) fn class_id_in(&mut self, obj: Reg, ranges: &[(u32, u32)]) -> Reg {
         let slot = self.b.alloca(8);
         let zero = self.b.konst(0);
         self.b.store(Ty::I64, slot, zero);
@@ -570,11 +538,12 @@ impl FnCx<'_, '_> {
         self.b.switch_to(check);
         let at = field_addr(&mut self.b, obj, CID_OFFSET as u32);
         let cid = self.b.load(Ty::U64, at);
-        let (k1, k2) = (self.b.konst(lo as i64), self.b.konst(hi as i64));
-        let ge = self.b.cmp(CmpOp::UGe, cid, k1);
-        let le = self.b.cmp(CmpOp::ULe, cid, k2);
-        let both = self.b.bin(juxc_lir::BinOp::And, Ty::U8, ge, le, None);
-        self.b.store(Ty::I64, slot, both);
+        let mut any = self.b.konst(0);
+        for &(lo, hi) in ranges {
+            let hit = super::ifaces::range_test(&mut self.b, cid, lo, hi);
+            any = self.b.bin(juxc_lir::BinOp::Or, Ty::U8, any, hit, None);
+        }
+        self.b.store(Ty::I64, slot, any);
         self.b.terminate(Term::Jump(done));
         self.b.switch_to(done);
         self.b.load(Ty::I64, slot)

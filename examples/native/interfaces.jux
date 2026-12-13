@@ -1,0 +1,149 @@
+// Interfaces: contracts with abstract, default and static methods,
+// implemented by classes, extended by other interfaces.
+
+interface Named {
+    String name();
+
+    default void greet() {
+        print($"hello, ${name()}");
+    }
+}
+
+interface Shape extends Named {
+    int area();
+
+    default void describe() {
+        print($"${this.name()} of area ${area()}");
+    }
+
+    default bool bigger(Shape other) {
+        return area() > other.area();
+    }
+
+    static int total(Shape a, Shape b) {
+        return a.area() + b.area();
+    }
+}
+
+interface Scalable {
+    void scale(int k);
+}
+
+class Rect implements Shape, Scalable {
+    int w;
+    int h;
+
+    Rect(int w, int h) {
+        this.w = w;
+        this.h = h;
+    }
+
+    public String name() {
+        return "rect";
+    }
+
+    public int area() {
+        return w * h;
+    }
+
+    public void scale(int k) {
+        w = w * k;
+        h = h * k;
+    }
+}
+
+class Square extends Rect {
+    Square(int side) {
+        super(side, side);
+    }
+
+    @Override
+    public String name() {
+        return "square";
+    }
+
+    @Override
+    public void describe() {
+        print($"a square with side ${w}");
+    }
+}
+
+class Circle implements Shape {
+    int r;
+
+    Circle(int r) {
+        this.r = r;
+    }
+
+    public String name() {
+        return "circle";
+    }
+
+    public int area() {
+        return 3 * r * r;
+    }
+
+    @Override
+    public void greet() {
+        print("o");
+    }
+}
+
+class Label implements Named {
+    String text;
+
+    Label(String text) {
+        this.text = text;
+    }
+
+    public String name() {
+        return text;
+    }
+}
+
+void show(Shape s) {
+    s.describe();
+}
+
+void grow(Scalable s, int k) {
+    s.scale(k);
+}
+
+void main() {
+    Rect r = new Rect(2, 3);
+    Square sq = new Square(4);
+    Circle c = new Circle(2);
+    Label l = new Label("tag");
+
+    // Calls through an interface reach each class's own method.
+    show(r);
+    show(sq);
+    show(c);
+
+    // Default methods: inherited, or replaced by the class.
+    r.greet();
+    sq.greet();
+    c.greet();
+    l.greet();
+
+    // A default calling other interface methods.
+    Shape a = r;
+    Shape b = c;
+    print($"rect bigger than circle: ${a.bigger(b)}");
+    print($"circle bigger than rect: ${b.bigger(a)}");
+
+    // Static methods of an interface.
+    print($"total area ${Shape.total(r, c)}");
+
+    // A class implementing two interfaces.
+    grow(r, 2);
+    show(r);
+    grow(sq, 3);
+    show(sq);
+
+    // Interface values are references: identity, null.
+    Shape? none = null;
+    print($"same: ${a == r}, different: ${a == b}, null: ${none == null}");
+    Named n2 = l;
+    print(n2.name());
+}

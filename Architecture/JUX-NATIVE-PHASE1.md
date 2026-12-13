@@ -58,6 +58,7 @@ Phase 1 compiles programs made of **top-level functions** using:
 | Expressions | integer, `char`, bool and string literals (`L b s u ub us uL` suffixes), `+ - * / %`, `+% -% *% <<% >>%`, `& \| ^ ~ << >>`, `== != < <= > >=`, `&& \|\| !` (short-circuit), `?:`, integer casts, calls |
 | Structs and records | fields of any type above or another struct or record (nested by value), methods (instance and `static`, overloads, calling each other by bare name), struct constructors with field initializers and `this(...)`, struct construction from all fields in order, record canonical, compact and additional constructors, `record.with(field: value)`, `==`/`!=`, `print`, `@layout(c)` |
 | Classes | fields of any type above (a struct by value, another class by reference), field initializers, constructors with overloads, `this(...)` and `super(...)` (or the parent's no-argument constructor implied), the implied constructor of a class without any, instance and `static` methods, static fields (`Type.x`, or `x` inside the class and its subclasses) and `static { }` blocks, single inheritance with `extends`, `abstract` classes and methods, replacing a method in a subclass (`@Override`), `final` and `private` methods, `super.method()`, nullable class types (`Node?`), `null`, `==`/`!=` by identity, type tests `x => C` with or without a binder, `print` as `Name@0x<address>` |
+| Interfaces | abstract, `default` and `static` methods; `extends` of other interfaces; classes implementing several (`implements A, B`), directly or through a parent class; replacing a `default`; interface types as locals, fields, parameters and results (nullable too); calls through them; `x => I` with or without a binder; `==`/`!=` by identity |
 | Anonymous structs | `{ int x, int y }` as a local, field, parameter or result type; values in full form (`{ int x = 1, var s = "a" }`) and by field names where the place gives the type (`{ x: 1, y: 2 }`, also for named structs and records); printed as `{ x: 1, y: 2 }` (`JUX-ANONYMOUS-STRUCTS.md`) |
 | Statements | `if`/`else if`/`else`, `while`, `do`/`while`, C-style `for`, `break`/`continue` with or without labels, `return`, blocks, `unsafe { }` |
 | Output | `print(x)` of an integer, `char` (as UTF-8), `bool`, `String`, struct, record or object; string interpolation (`$x`, `${expr}`) and `+` concatenation inside `print` |
@@ -117,6 +118,16 @@ method is a direct call. Otherwise it calls a dispatcher generated once per
 replacement directly. No function addresses, indirect calls or relocated
 tables are needed.
 
+**Interfaces dispatch the same way.** An interface value is the object's
+address, so converting a class reference to an interface costs nothing. A
+`default` method is compiled once, taking the object as `this`. For a call
+of `m` through a static type (a class or an interface), the compiler works
+out what `m` reaches for each class an object of that type can have: the
+class's own method, an inherited one, or a `default`. One target is a
+direct call. Several targets go through a dispatcher that tests ranges of
+class ids sharing a target. `x => I` tests the ranges of the classes that
+implement `I`.
+
 **Static fields are globals.** Each lives in the writable `.data` section.
 An initializer that folds to an integer, `bool` or `char` constant is the
 global's initial value, with no code. When a class's statics need code (a
@@ -147,8 +158,9 @@ hello.jux:1:1: [E0909] error: the native backend does not support classes yet
 ```
 
 One run lists every unsupported spot. `E0909` is in the master catalog
-(`JUX-DIAGNOSTICS-ADDENDUM.md` §D.4). Not yet supported: interfaces, generic
-classes, static fields of structs and records, class operators, properties,
+(`JUX-DIAGNOSTICS-ADDENDUM.md` §D.4). Not yet supported: generic classes and
+interfaces, interface constants, records and structs implementing
+interfaces, `I.super.m()`, static fields of structs and records, class operators, properties,
 `drop` and `init` blocks, casts between classes, enums, arrays, strings built at run time,
 floating point, pointers, lambdas, `switch`, exceptions, generics,
 the standard library, `@extern`, and every target but `windows-x86_64`.
@@ -317,8 +329,10 @@ memory is the figure the program controls. `examples/native/basics.jux`
 Done so far: the full integer family (unsigned types, pointer-sized `int`),
 `char`, Jux's exact panic wording with source locations, and top-level
 constants, structs and records, anonymous structs, and classes with
-inheritance and virtual calls, static fields and `static { }` blocks (all
-in this document). Next: interfaces. Remaining: enums and `match`
+inheritance and virtual calls, static fields and `static { }` blocks, and
+interfaces (all in this document). Next: strings built at run time, arrays
+and generics, which the native std needs (`JUX-NATIVE-BACKEND-STUDY.md`
+§9.2). Remaining: enums and `match`
 through a HIR layer
 (`juxc-hir`, Rux `Ir/Hir`), ownership drops and reference counting
 (`JUX-NATIVE-BACKEND-STUDY.md` §6), the `pointer<T>` syntax, register

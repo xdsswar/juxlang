@@ -1,0 +1,67 @@
+// Type tests against interfaces: whether an object's class implements one,
+// directly or through a parent class.
+
+interface Named {
+    String name();
+}
+
+interface Scalable {
+    void scale(int k);
+}
+
+class Box implements Named, Scalable {
+    int size;
+
+    Box(int size) {
+        this.size = size;
+    }
+
+    public String name() {
+        return "box";
+    }
+
+    public void scale(int k) {
+        size = size * k;
+    }
+}
+
+class Crate extends Box {
+    Crate() {
+        super(10);
+    }
+
+    @Override
+    public String name() {
+        return "crate";
+    }
+
+    @Override
+    public void scale(int k) {
+        size = size + k;
+    }
+}
+
+class Tag implements Named {
+    public String name() {
+        return "tag";
+    }
+}
+
+void check(Named n) {
+    String name = n.name();
+    if (n => Scalable s) {
+        s.scale(2);
+        print($"${name} scales");
+    } else {
+        print($"${name} does not scale");
+    }
+    print($"  is a Box: ${n => Box}, is a Crate: ${n => Crate}");
+}
+
+void main() {
+    check(new Box(1));
+    check(new Crate());
+    check(new Tag());
+    Box b = new Crate();
+    print($"crate is Named: ${b => Named}, size ${b.size}");
+}

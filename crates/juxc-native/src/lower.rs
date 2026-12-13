@@ -15,6 +15,7 @@
 mod aggs;
 mod classes;
 mod consts;
+mod ifaces;
 mod statics;
 
 use std::collections::{HashMap, HashSet};
@@ -55,6 +56,9 @@ pub enum JTy {
     /// A reference to an object of a class (or a subclass), by index into
     /// the program's class table; `null` is address 0.
     Obj(u16),
+    /// A reference to an object of a class implementing an interface, by
+    /// index into the program's interface table; `null` is address 0.
+    Iface(u16),
     /// The type of the `null` literal, before its place gives it a class.
     Null,
 }
@@ -71,12 +75,12 @@ impl JTy {
             // Pointer width of the target (x86-64).
             JTy::I64 | JTy::Int => Ty::I64,
             JTy::U64 | JTy::UInt => Ty::U64,
-            JTy::Str | JTy::Agg(_) | JTy::Obj(_) | JTy::Null => Ty::Ptr,
+            JTy::Str | JTy::Agg(_) | JTy::Obj(_) | JTy::Iface(_) | JTy::Null => Ty::Ptr,
         }
     }
 
     fn is_int(self) -> bool {
-        !matches!(self, JTy::Bool | JTy::Char | JTy::Str | JTy::Agg(_) | JTy::Obj(_) | JTy::Null)
+        !matches!(self, JTy::Bool | JTy::Char | JTy::Str | JTy::Agg(_) | JTy::Obj(_) | JTy::Iface(_) | JTy::Null)
     }
 
     fn agg(self) -> Option<u16> {
@@ -108,6 +112,7 @@ impl JTy {
         match self {
             JTy::Agg(id) => return format!("A{id}_"),
             JTy::Obj(id) => return format!("O{id}_"),
+            JTy::Iface(id) => return format!("Q{id}_"),
             _ => {}
         }
         match self {
@@ -125,7 +130,7 @@ impl JTy {
             JTy::Char => "c",
             JTy::Str => "T",
             JTy::Null => "N",
-            JTy::Agg(_) | JTy::Obj(_) => unreachable!(),
+            JTy::Agg(_) | JTy::Obj(_) | JTy::Iface(_) => unreachable!(),
         }
         .to_string()
     }
@@ -147,6 +152,7 @@ impl JTy {
             JTy::Str => "String",
             JTy::Agg(_) => "struct",
             JTy::Obj(_) => "class",
+            JTy::Iface(_) => "interface",
             JTy::Null => "null",
         }
     }
@@ -231,6 +237,8 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
         agg_ids: HashMap::new(),
         classes: Vec::new(),
         class_ids: HashMap::new(),
+        ifaces: Vec::new(),
+        iface_ids: HashMap::new(),
         generated: HashSet::new(),
         diags: Vec::new(),
         sources,
@@ -257,6 +265,7 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
                 TopLevelDecl::Class(d) if d.is_struct => lw.declare_struct(d),
                 TopLevelDecl::Class(d) => lw.declare_class(d),
                 TopLevelDecl::Record(d) => lw.declare_record(d),
+                TopLevelDecl::Interface(d) => lw.declare_iface(d),
                 TopLevelDecl::Const(d) => {
                     lw.consts.insert(d.name.text.clone(), ConstState::Pending(d));
                 }
@@ -265,6 +274,7 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
         }
     }
     lw.layout_all();
+    lw.link_ifaces();
     lw.link_classes();
     lw.declare_statics();
 
@@ -278,9 +288,8 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
                         bodies.push((f, sig));
                     }
                 }
-                TopLevelDecl::Class(_) | TopLevelDecl::Record(_) | TopLevelDecl::Const(_) => {}
+                TopLevelDecl::Class(_) | TopLevelDecl::Record(_) | TopLevelDecl::Const(_) | TopLevelDecl::Interface(_) => {}
                 TopLevelDecl::Enum(d) => lw.unsupported(d.span, "enums"),
-                TopLevelDecl::Interface(d) => lw.unsupported(d.span, "interfaces"),
                 TopLevelDecl::Annotation(d) => lw.unsupported(d.span, "annotation types"),
                 TopLevelDecl::TypeAlias(d) => lw.unsupported(d.span, "type aliases"),
                 TopLevelDecl::ExternBlock(d) => lw.unsupported(d.span, "`@extern` blocks"),
@@ -300,6 +309,7 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
         lw.fns.entry(f.name.text.clone()).or_default().push(sig.clone());
     }
     let members = lw.member_signatures();
+    let iface_members = lw.iface_signatures();
     let class_members = lw.class_signatures();
 
     // Fold every constant, so a bad one is reported even when unused.
@@ -316,6 +326,7 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
     }
     lw.lower_members(members);
     lw.lower_class_members(class_members);
+    lw.lower_iface_members(iface_members);
     lw.lower_clinits();
     match main {
         Some(m) => juxc_sys::add_shims(&mut lw.module, &m.symbol, m.ret.is_some()),
@@ -354,6 +365,7 @@ enum Owner {
     None,
     Agg(u16),
     Class(u16),
+    Iface(u16),
 }
 
 struct Lowerer<'s> {
@@ -364,6 +376,8 @@ struct Lowerer<'s> {
     agg_ids: HashMap<String, u16>,
     classes: Vec<classes::Class<'s>>,
     class_ids: HashMap<String, u16>,
+    ifaces: Vec<ifaces::Iface<'s>>,
+    iface_ids: HashMap<String, u16>,
     /// Generated helpers already added (dispatchers, printers).
     generated: HashSet<String>,
     diags: Vec<Diagnostic>,
@@ -383,7 +397,7 @@ impl Lowerer<'_> {
     fn ty(&mut self, t: &TypeRef) -> R<JTy> {
         let name = t.name.segments.last().map(|s| s.text.as_str()).unwrap_or("");
         // A class type may be nullable: `null` is address 0.
-        let class = self.class_ids.get(name).copied();
+        let class = self.class_ids.get(name).copied().map(JTy::Obj).or_else(|| self.iface_ids.get(name).map(|&i| JTy::Iface(i)));
         let plain = t.generic_args.is_empty()
             && (!t.nullable || class.is_some())
             && t.array_shape.is_none()
@@ -392,7 +406,7 @@ impl Lowerer<'_> {
             && t.name.segments.len() == 1;
         let found = JTy::from_name(name)
             .or_else(|| self.agg_ids.get(name).map(|&id| JTy::Agg(id)))
-            .or_else(|| class.map(JTy::Obj));
+            .or(class);
         match found.filter(|_| plain) {
             Some(jt) => Ok(jt),
             None => {
@@ -438,10 +452,11 @@ impl Lowerer<'_> {
     /// Lower one body into a function named by `sig`. `owner` is the struct,
     /// record or class a method or constructor belongs to.
     fn lower_body(&mut self, sig: &Sig, params: &[(String, JTy)], owner: Owner, body: Body) {
-        let (agg, cls) = match owner {
-            Owner::None => (None, None),
-            Owner::Agg(id) => (Some(id), None),
-            Owner::Class(id) => (None, Some(id)),
+        let (agg, cls, iface) = match owner {
+            Owner::None => (None, None, None),
+            Owner::Agg(id) => (Some(id), None, None),
+            Owner::Class(id) => (None, Some(id), None),
+            Owner::Iface(id) => (None, None, Some(id)),
         };
         let b = FunctionBuilder::new(&sig.symbol, sig.lir_params(), sig.lir_ret());
         let hint = Span::DUMMY;
@@ -456,6 +471,7 @@ impl Lowerer<'_> {
             this: None,
             agg,
             cls,
+            iface,
         };
         let mut at = 0;
         if sig.ret.and_then(JTy::agg).is_some() {
@@ -562,6 +578,8 @@ struct FnCx<'l, 's> {
     agg: Option<u16>,
     /// The class whose member is being lowered.
     cls: Option<u16>,
+    /// The interface whose `default` or `static` method is being lowered.
+    iface: Option<u16>,
 }
 
 /// What a call reaches.
@@ -896,7 +914,7 @@ impl FnCx<'_, '_> {
                             r = slot;
                             self.lw.show_fn(id)
                         }
-                        JTy::Obj(_) | JTy::Null => self.lw.show_obj_fn(),
+                        JTy::Obj(_) | JTy::Iface(_) | JTy::Null => self.lw.show_obj_fn(),
                         t => aggs::writer(t).to_string(),
                     };
                     writes.push((f, r));
@@ -990,6 +1008,7 @@ impl FnCx<'_, '_> {
             Expr::This(sp) => match (self.this, self.agg, self.cls) {
                 (Some(_), Some(id), _) => Some(JTy::Agg(id)),
                 (Some(_), _, Some(id)) => Some(JTy::Obj(id)),
+                (Some(_), None, None) if self.iface.is_some() => Some(JTy::Iface(self.iface.expect("checked"))),
                 _ => return self.skip(*sp, "`this` outside a struct, record or class"),
             },
             Expr::NewObject(n) => Some(self.new_target(n)?),
@@ -1078,26 +1097,33 @@ impl FnCx<'_, '_> {
                 (self.b.konst(i.value), t)
             }
             Expr::Literal(Literal::Bool(v)) => (self.b.konst(*v as i64), JTy::Bool),
-            Expr::Literal(Literal::Null) => (self.b.konst(0), want.filter(|w| matches!(w, JTy::Obj(_))).unwrap_or(JTy::Null)),
+            Expr::Literal(Literal::Null) => (self.b.konst(0), want.filter(|w| matches!(w, JTy::Obj(_) | JTy::Iface(_))).unwrap_or(JTy::Null)),
             Expr::This(_) if self.cls.is_some() && self.this.is_some() => {
                 (self.this.expect("checked"), JTy::Obj(self.cls.expect("checked")))
             }
+            Expr::This(_) if self.iface.is_some() && self.this.is_some() => {
+                (self.this.expect("checked"), JTy::Iface(self.iface.expect("checked")))
+            }
             Expr::TypeTest(t) => {
-                let Some(JTy::Obj(_)) = self.type_of(&t.value)? else {
+                let Some(JTy::Obj(_) | JTy::Iface(_)) = self.type_of(&t.value)? else {
                     return self.skip(t.span, "type tests on values other than objects");
                 };
-                let to = match self.lw.ty(&t.ty)? {
-                    JTy::Obj(id) => id,
-                    _ => return self.skip(t.ty.span, "type tests against types other than classes"),
-                };
+                let to = self.lw.ty(&t.ty)?;
                 let (v, _) = self.expr(&t.value, None)?;
-                let r = self.type_test(v, to);
+                let r = match to {
+                    JTy::Obj(id) => self.type_test(v, id),
+                    JTy::Iface(id) => {
+                        let ranges = self.lw.iface_ranges(id);
+                        self.class_id_in(v, &ranges)
+                    }
+                    _ => return self.skip(t.ty.span, "type tests against types other than classes and interfaces"),
+                };
                 if let Some(name) = &t.binder {
                     // The binder holds the same reference; the checker keeps
                     // its uses where the test holds.
                     let slot = self.b.alloca(8);
                     self.b.store(Ty::I64, slot, v);
-                    self.scopes.last_mut().unwrap().insert(name.text.clone(), Local { addr: slot, ty: JTy::Obj(to) });
+                    self.scopes.last_mut().unwrap().insert(name.text.clone(), Local { addr: slot, ty: to });
                 }
                 (r, JTy::Bool)
             }
@@ -1196,7 +1222,7 @@ impl FnCx<'_, '_> {
                 }
                 BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                     let t = self.operand_type(&b.left, &b.right, None)?;
-                    if matches!(t, JTy::Obj(_) | JTy::Null) {
+                    if matches!(t, JTy::Obj(_) | JTy::Iface(_) | JTy::Null) {
                         if !matches!(b.op, BinaryOp::Eq | BinaryOp::NotEq) {
                             return self.skip(b.span, "ordering references");
                         }
@@ -1483,9 +1509,21 @@ impl FnCx<'_, '_> {
                 // A method of the enclosing class or an ancestor, called on
                 // `this` (or a static one).
                 if let Some(id) = self.cls {
-                    let own = self.lw.class_methods(id, &name);
-                    if own.iter().any(|(_, m)| m.sig.params.len() == c.args.len()) {
-                        let sig = self.pick_meth(id, own, &c.args, c.span, true)?;
+                    let own: Vec<_> = self.lw.class_methods(id, &name).into_iter().map(|(_, m)| m).collect();
+                    if own.iter().any(|m| m.sig.params.len() == c.args.len()) {
+                        let sig = self.pick_meth(ifaces::Recv::Class(id), own, &c.args, c.span, true)?;
+                        if sig.this && self.this.is_none() {
+                            return self.skip(c.span, "calling an instance method from a static one");
+                        }
+                        return Ok(Target::Func(sig));
+                    }
+                }
+                // A method of the enclosing interface, from a `default` or
+                // `static` method.
+                if let Some(id) = self.iface {
+                    let own = self.lw.iface_methods(id, &name);
+                    if own.iter().any(|m| m.sig.params.len() == c.args.len()) {
+                        let sig = self.pick_meth(ifaces::Recv::Iface(id), own, &c.args, c.span, true)?;
                         if sig.this && self.this.is_none() {
                             return self.skip(c.span, "calling an instance method from a static one");
                         }
@@ -1504,8 +1542,8 @@ impl FnCx<'_, '_> {
                     let (Some(p), Some(_)) = (parent, self.this) else {
                         return self.skip(*sp, "`super` here");
                     };
-                    let cands = self.lw.class_methods(p, &method);
-                    let sig = self.pick_meth(p, cands, &c.args, c.span, false)?;
+                    let cands = self.lw.class_methods(p, &method).into_iter().map(|(_, m)| m).collect();
+                    let sig = self.pick_meth(ifaces::Recv::Class(p), cands, &c.args, c.span, false)?;
                     return Ok(Target::ObjMethod(sig, &f.object));
                 }
                 // `Type.method(...)`: a static method.
@@ -1523,8 +1561,12 @@ impl FnCx<'_, '_> {
                         }
                         if let Some(&id) = self.lw.class_ids.get(tname.as_str()) {
                             let cands: Vec<_> =
-                                self.lw.class_methods(id, &method).into_iter().filter(|(_, m)| !m.sig.this).collect();
-                            return Ok(Target::Func(self.pick_meth(id, cands, &c.args, c.span, false)?));
+                                self.lw.class_methods(id, &method).into_iter().map(|(_, m)| m).filter(|m| !m.sig.this).collect();
+                            return Ok(Target::Func(self.pick_meth(ifaces::Recv::Class(id), cands, &c.args, c.span, false)?));
+                        }
+                        if let Some(&id) = self.lw.iface_ids.get(tname.as_str()) {
+                            let cands: Vec<_> = self.lw.iface_methods(id, &method).into_iter().filter(|m| !m.sig.this).collect();
+                            return Ok(Target::Func(self.pick_meth(ifaces::Recv::Iface(id), cands, &c.args, c.span, false)?));
                         }
                     }
                 }
@@ -1532,8 +1574,13 @@ impl FnCx<'_, '_> {
                     Some(JTy::Agg(id)) => id,
                     Some(JTy::Obj(cid)) => {
                         let cands: Vec<_> =
-                            self.lw.class_methods(cid, &method).into_iter().filter(|(_, m)| m.sig.this).collect();
-                        let sig = self.pick_meth(cid, cands, &c.args, c.span, true)?;
+                            self.lw.class_methods(cid, &method).into_iter().map(|(_, m)| m).filter(|m| m.sig.this).collect();
+                        let sig = self.pick_meth(ifaces::Recv::Class(cid), cands, &c.args, c.span, true)?;
+                        return Ok(Target::ObjMethod(sig, &f.object));
+                    }
+                    Some(JTy::Iface(iid)) => {
+                        let cands: Vec<_> = self.lw.iface_methods(iid, &method).into_iter().filter(|m| m.sig.this).collect();
+                        let sig = self.pick_meth(ifaces::Recv::Iface(iid), cands, &c.args, c.span, true)?;
                         return Ok(Target::ObjMethod(sig, &f.object));
                     }
                     _ => return self.skip(c.span, "method calls on this type"),

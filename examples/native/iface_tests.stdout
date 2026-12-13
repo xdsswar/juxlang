@@ -1,0 +1,7 @@
+box scales
+  is a Box: true, is a Crate: false
+crate scales
+  is a Box: true, is a Crate: true
+tag does not scale
+  is a Box: false, is a Crate: false
+crate is Named: true, size 10

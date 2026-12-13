@@ -1,0 +1,14 @@
+rect of area 6
+a square with side 4
+circle of area 12
+hello, rect
+hello, square
+o
+hello, tag
+rect bigger than circle: false
+circle bigger than rect: true
+total area 18
+rect of area 24
+a square with side 12
+same: true, different: false, null: true
+tag

@@ -140,10 +140,10 @@ fn division_by_zero_panics_with_its_site() {
 #[test]
 fn unsupported_constructs_are_e0909() {
     let (out, exe) =
-        scratch("unsupported", "interface Shape { int area(); }\npublic void main() {\n    double d = 1.5;\n    print(d);\n}\n");
+        scratch("unsupported", "enum Color { RED, GREEN }\npublic void main() {\n    double d = 1.5;\n    print(d);\n}\n");
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1));
-    assert!(err.contains("[E0909] error: the native backend does not support interfaces yet"), "{err}");
+    assert!(err.contains("[E0909] error: the native backend does not support enums yet"), "{err}");
     assert!(err.contains("the type `double`"), "{err}");
     assert!(!exe.exists());
 }
@@ -161,4 +161,51 @@ fn classes_match_the_default_backend() {
 #[test]
 fn statics_match_the_default_backend() {
     parity("statics");
+}
+
+#[test]
+fn interfaces_match_the_default_backend() {
+    parity("interfaces");
+}
+
+#[test]
+fn interface_type_tests_match_the_default_backend() {
+    parity("iface_tests");
+}
+
+/// Type tests the default build cannot compile or gets wrong, checked
+/// against the spec instead: `=>` across an interface hierarchy, and
+/// `null`, which is an instance of nothing (JUX-LANG-V1 §7.12).
+#[test]
+fn type_tests_across_interface_hierarchies() {
+    let src = "interface Named { String name(); }\n\
+               interface Shape extends Named { int area(); }\n\
+               interface Scalable { void scale(int k); }\n\
+               class Rect implements Shape, Scalable {\n\
+                   public String name() { return \"rect\"; }\n\
+                   public int area() { return 1; }\n\
+                   public void scale(int k) { }\n\
+               }\n\
+               class Square extends Rect { }\n\
+               class Label implements Named { public String name() { return \"l\"; } }\n\
+               String kind(Named n) {\n\
+                   if (n => Square) { return \"square\"; }\n\
+                   if (n => Shape) { return \"shape\"; }\n\
+                   return \"named\";\n\
+               }\n\
+               public void main() {\n\
+                   print(kind(new Square()));\n\
+                   print(kind(new Rect()));\n\
+                   print(kind(new Label()));\n\
+                   Shape s = new Square();\n\
+                   print(s => Scalable);\n\
+                   Named? none = null;\n\
+                   print(none => Named);\n\
+                   Rect? r = null;\n\
+                   print(r => Rect);\n\
+               }\n";
+    let (out, exe) = scratch("ifacetests", src);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let run = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"), "square\nshape\nnamed\ntrue\nfalse\nfalse\n");
 }

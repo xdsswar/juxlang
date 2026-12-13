@@ -347,7 +347,7 @@ impl<'s> Lowerer<'s> {
                     let f = self.show_fn(*j);
                     b.call(Callee::Func(f), vec![addr], None);
                 }
-                JTy::Obj(_) | JTy::Null => {
+                JTy::Obj(_) | JTy::Iface(_) | JTy::Null => {
                     let x = b.load(Ty::Ptr, addr);
                     let f = self.show_obj_fn();
                     b.call(Callee::Func(f), vec![x], None);
