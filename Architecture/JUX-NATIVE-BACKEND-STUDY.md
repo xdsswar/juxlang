@@ -10,6 +10,9 @@ Replace `juxc-backend-rust` + `cargo`/`rustc` with a compiler back end of our
 own, keeping Jux syntax, features and the existing front end
 (`juxc-lex`, `juxc-parse`, `juxc-resolve`, `juxc-tycheck`).
 
+In one line: **Jux rules and syntax, no runtime, Rust-style automatic freeing,
+very tiny binaries, very low memory.**
+
 Hard requirements:
 
 1. **Self-contained.** Jux code reaches a native executable with no assembler,
@@ -18,7 +21,10 @@ Hard requirements:
    static or shared, both directions.
 3. **C/C++ pointers.** Raw pointers with arithmetic, casts and C layout.
 4. **No manual freeing, no GC.** The compiler frees memory, as Rust does.
-5. **Tiny and lean.** Small binaries, low memory use, pay only for what is used.
+5. **No runtime.** No VM, no GC, no CRT/libc, no startup machinery. The binary
+   is the program's own code plus the few OS calls it makes.
+6. **Very tiny, very low memory.** Smallest binary and smallest working set
+   that the program allows; size and memory are tested like correctness.
 
 ## 2. What Rux gives us
 
@@ -80,7 +86,7 @@ juxc-opt        HIR/LIR passes
 juxc-codegen    x86-64 first, AArch64 later; emits object model
 juxc-object     object model (RCU-compatible) + readers for COFF/ELF/Mach-O/archives
 juxc-link       link graph, PE/ELF/Mach-O writers
-juxc-rt         runtime written in Jux/LIR: allocator, RC, startup
+juxc-sys        not a runtime: inlinable OS shims (entry point, heap, write, exit)
 ```
 
 `juxc-backend-rust` stays the default until the native back end passes the
@@ -175,7 +181,20 @@ used in the same function.
 died, out-of-bounds access, a cycle without `weak` (leaks, never crashes).
 Debug builds may add checked pointers that carry their range and owner.
 
-## 7. Tiny and lean
+## 7. No runtime, very tiny, very low memory
+
+**What "no runtime" means.** Nothing runs that the program did not ask for:
+
+- The entry point is the OS entry (`mainCRTStartup`-equivalent / `_start`)
+  calling `main` directly. No initialization phase, no global constructors
+  unless the program declares static initializers.
+- Freeing is compiled into the program at the points the compiler chose
+  (section 6). Reference counts are plain inline increments and decrements.
+- The heap is the OS heap: `HeapAlloc`/`HeapFree` on Windows, `mmap` plus a
+  minimal size-class allocator elsewhere, compiled in only when the program
+  allocates. A program that never allocates has no allocator.
+- Output, files and threads are thin wrappers over OS calls, linked only when
+  used.
 
 Binary size and memory are first-class requirements, checked in CI.
 
@@ -185,8 +204,8 @@ Binary size and memory are first-class requirements, checked in CI.
   (kernel32/ntdll on Windows, syscalls on Linux/FreeBSD, libSystem on macOS),
   as Rux does.
 - **No collector, ever.** Freeing is compiled in, as in Rust.
-- **Pay for what you use.** The runtime is ordinary code subject to dead-code
-  elimination: no threads means non-atomic counts and no thread runtime; no
+- **Pay for what you use.** Every OS shim is ordinary code subject to dead-code
+  elimination: no threads means non-atomic counts and no thread code; no
   formatting means no formatter.
 - **Link-time pruning.** Unreachable functions and data dropped (Rux's
   `RcuGarbageCollection`), extended to foreign sections, COMDAT folding and
@@ -199,6 +218,11 @@ Binary size and memory are first-class requirements, checked in CI.
 
 **Memory use**
 
+- **Stack first.** Values live on the stack or inline in their owner; the heap
+  is used only for dynamic sizes, sharing, or escape (section 6).
+- **Compact layout.** Fields reordered to remove padding unless `@repr(C)`;
+  enums use spare bit patterns for the tag (an optional pointer is one word,
+  as in Rust).
 - **8-byte object header** on shared class instances only: 32-bit count +
   32-bit type/flags (today's `Rc<RefCell>` costs 16 bytes of counts plus an
   8-byte borrow flag). Owned values have no header.
@@ -219,8 +243,9 @@ Binary size and memory are first-class requirements, checked in CI.
 
 ## 8. Phases
 
-1. **Hello world, Windows x86-64:** LIR, x86-64 codegen, COFF/PE writer, minimal
-   `juxc-rt` startup. Behind `--backend native`.
+1. **Hello world, Windows x86-64:** LIR, x86-64 codegen, COFF/PE writer,
+   `juxc-sys` entry point and console write. Behind `--backend native`.
+   Measure size and working set against today's rustc output.
 2. **Core language:** HIR lowering of structs, enums, `match`, generics, classes
    and virtual calls; ownership drops; RC with count elision.
 3. **Runtime and std:** allocator, strings, collections, I/O, all in Jux.
@@ -233,7 +258,7 @@ Binary size and memory are first-class requirements, checked in CI.
 ## 9. Open decisions
 
 1. Port Rux's code into Rust crates (section 3): confirm.
-2. Jux std moves off Rust's std onto `juxc-rt` + a Jux std; Rust std stays
+2. Jux std moves off Rust's std onto `juxc-sys` + a Jux std; Rust std stays
    reachable through the shim. Supersedes the "Rust std is Jux std" rule once
    confirmed.
 3. clang and cargo as optional build-time tools, needed only for C++ templates
