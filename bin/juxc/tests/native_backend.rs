@@ -157,3 +157,8 @@ fn anonymous_structs_match_the_default_backend() {
 fn classes_match_the_default_backend() {
     parity("classes");
 }
+
+#[test]
+fn statics_match_the_default_backend() {
+    parity("statics");
+}

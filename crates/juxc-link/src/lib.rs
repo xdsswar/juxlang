@@ -12,6 +12,9 @@
 //! RVA next    .rdata  read-only data of every object, then the import
 //!             address table, import descriptors, lookup tables, hint/name
 //!             entries and DLL names
+//! RVA next    .data   writable data of every object (only when there is
+//!             some); the file holds it up to its last nonzero byte, and
+//!             the loader zero-fills the rest
 //! ```
 //!
 //! All code is RIP-relative, so the image has no base relocations and is still
@@ -72,6 +75,7 @@ pub fn link_pe(objects: &[Object], opts: &PeOptions) -> Result<Vec<u8>, LinkErro
     // 1. Concatenate sections, rebasing symbols and relocations.
     let mut text: Vec<u8> = Vec::new();
     let mut rdata: Vec<u8> = Vec::new();
+    let mut data: Vec<u8> = Vec::new();
     let mut symbols: HashMap<String, (Section, u32)> = HashMap::new();
     let mut relocs = Vec::new();
     for obj in objects {
@@ -80,9 +84,18 @@ pub fn link_pe(objects: &[Object], opts: &PeOptions) -> Result<Vec<u8>, LinkErro
             rdata.push(0);
         }
         let rdata_base = rdata.len() as u32;
+        while data.len() % 8 != 0 {
+            data.push(0);
+        }
+        let data_base = data.len() as u32;
         text.extend_from_slice(&obj.text);
         rdata.extend_from_slice(&obj.rdata);
-        let base = |s: Section| if s == Section::Text { text_base } else { rdata_base };
+        data.extend_from_slice(&obj.data);
+        let base = |s: Section| match s {
+            Section::Text => text_base,
+            Section::RData => rdata_base,
+            Section::Data => data_base,
+        };
         for s in &obj.symbols {
             if symbols.insert(s.name.clone(), (s.section, base(s.section) + s.offset)).is_some() {
                 return Err(LinkError::Duplicate(s.name.clone()));
@@ -160,10 +173,16 @@ pub fn link_pe(objects: &[Object], opts: &PeOptions) -> Result<Vec<u8>, LinkErro
         put(&mut rdata, d + 16, rdata_rva + iat_off + 8 * first_slot); // FirstThunk
     }
 
+    let data_rva = align(rdata_rva + rdata.len().max(1) as u32, SECT_ALIGN);
+
     // 4. Resolve relocations.
     let sym_rva = |name: &str| -> Result<u32, LinkError> {
         let (sec, off) = symbols.get(name).ok_or_else(|| LinkError::Undefined(name.to_string()))?;
-        Ok(if *sec == Section::Text { text_rva + off } else { rdata_rva + off })
+        Ok(off + match sec {
+            Section::Text => text_rva,
+            Section::RData => rdata_rva,
+            Section::Data => data_rva,
+        })
     };
     for r in &relocs {
         let target = match &r.target {
@@ -173,6 +192,7 @@ pub fn link_pe(objects: &[Object], opts: &PeOptions) -> Result<Vec<u8>, LinkErro
         let (buf, base) = match r.section {
             Section::Text => (&mut text, text_rva),
             Section::RData => (&mut rdata, rdata_rva),
+            Section::Data => (&mut data, data_rva),
         };
         match r.kind {
             RelocKind::Rel32 => {
@@ -192,8 +212,17 @@ pub fn link_pe(objects: &[Object], opts: &PeOptions) -> Result<Vec<u8>, LinkErro
     let headers_size = FILE_ALIGN;
     let text_raw = align(text.len() as u32, FILE_ALIGN);
     let rdata_raw = align(rdata.len() as u32, FILE_ALIGN);
-    let image_size = align(rdata_rva + rdata.len().max(1) as u32, SECT_ALIGN);
-    let mut out: Vec<u8> = Vec::with_capacity((headers_size + text_raw + rdata_raw) as usize);
+    let has_data = !data.is_empty();
+    // Trailing zeros stay out of the file: the loader zero-fills a section
+    // past its raw data, so all-zero statics cost no file bytes.
+    let data_used = data.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    let data_raw = align(data_used as u32, FILE_ALIGN);
+    let image_size = if has_data {
+        align(data_rva + data.len() as u32, SECT_ALIGN)
+    } else {
+        align(rdata_rva + rdata.len().max(1) as u32, SECT_ALIGN)
+    };
+    let mut out: Vec<u8> = Vec::with_capacity((headers_size + text_raw + rdata_raw + data_raw) as usize);
 
     // DOS header: only `MZ` and `e_lfanew` matter to the loader.
     out.extend_from_slice(b"MZ");
@@ -205,7 +234,7 @@ pub fn link_pe(objects: &[Object], opts: &PeOptions) -> Result<Vec<u8>, LinkErro
     let w32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
     let w64 = |o: &mut Vec<u8>, v: u64| o.extend_from_slice(&v.to_le_bytes());
     w16(&mut out, 0x8664); // Machine: AMD64
-    w16(&mut out, 2); // NumberOfSections
+    w16(&mut out, 2 + has_data as u16); // NumberOfSections
     w32(&mut out, 0); // TimeDateStamp: 0 keeps builds reproducible
     w32(&mut out, 0); // PointerToSymbolTable
     w32(&mut out, 0); // NumberOfSymbols
@@ -216,7 +245,7 @@ pub fn link_pe(objects: &[Object], opts: &PeOptions) -> Result<Vec<u8>, LinkErro
     out.push(1); // MajorLinkerVersion
     out.push(0);
     w32(&mut out, text_raw); // SizeOfCode
-    w32(&mut out, rdata_raw); // SizeOfInitializedData
+    w32(&mut out, rdata_raw + data_raw); // SizeOfInitializedData
     w32(&mut out, 0); // SizeOfUninitializedData
     w32(&mut out, entry_rva);
     w32(&mut out, text_rva); // BaseOfCode
@@ -268,11 +297,18 @@ pub fn link_pe(objects: &[Object], opts: &PeOptions) -> Result<Vec<u8>, LinkErro
     };
     section(&mut out, b".text", text.len() as u32, text_rva, text_raw, headers_size, 0x6000_0020);
     section(&mut out, b".rdata", rdata.len() as u32, rdata_rva, rdata_raw, headers_size + text_raw, 0x4000_0040);
+    if has_data {
+        // INITIALIZED_DATA | READ | WRITE
+        let ptr = if data_raw == 0 { 0 } else { headers_size + text_raw + rdata_raw };
+        section(&mut out, b".data", data.len() as u32, data_rva, data_raw, ptr, 0xC000_0040);
+    }
     out.resize(headers_size as usize, 0);
     out.extend_from_slice(&text);
     out.resize((headers_size + text_raw) as usize, 0);
     out.extend_from_slice(&rdata);
     out.resize((headers_size + text_raw + rdata_raw) as usize, 0);
+    out.extend_from_slice(&data[..data_used]);
+    out.resize((headers_size + text_raw + rdata_raw + data_raw) as usize, 0);
     Ok(out)
 }
 
@@ -317,6 +353,49 @@ mod tests {
         o.reloc_text(0, Target::Symbol("nowhere".into()));
         let opts = PeOptions { entry: "start".into(), ..Default::default() };
         assert_eq!(link_pe(&[o], &opts), Err(LinkError::Undefined("nowhere".into())));
+    }
+
+    /// `start: inc qword [rip+counter]; mov ecx,[rip+counter]; sub rsp,40;
+    /// call [ExitProcess]`: exits with the counter's initial value plus one.
+    fn data_object(initial: u64) -> Object {
+        let mut o = Object::new();
+        o.text = vec![
+            0x48, 0xFF, 0x05, 0, 0, 0, 0, // inc qword [rip+counter]
+            0x8B, 0x0D, 0, 0, 0, 0, // mov ecx, [rip+counter]
+            0x48, 0x83, 0xEC, 0x28, // sub rsp, 40
+            0xFF, 0x15, 0, 0, 0, 0, // call [ExitProcess]
+        ];
+        o.define("start", Section::Text, 0);
+        let at = o.add_data(&initial.to_le_bytes());
+        o.define("counter", Section::Data, at);
+        o.reloc_text(3, Target::Symbol("counter".into()));
+        o.reloc_text(9, Target::Symbol("counter".into()));
+        o.reloc_text(19, Target::Import { dll: "kernel32.dll".into(), name: "ExitProcess".into() });
+        o
+    }
+
+    #[test]
+    fn zero_data_costs_no_file_bytes() {
+        let opts = PeOptions { entry: "start".into(), ..Default::default() };
+        let zero = link_pe(&[data_object(0)], &opts).unwrap();
+        assert_eq!(zero.len(), 0x600, "the .data section has no raw bytes");
+        assert_eq!(u16::from_le_bytes([zero[0x46], zero[0x47]]), 3, "three sections");
+        let seven = link_pe(&[data_object(7)], &opts).unwrap();
+        assert_eq!(seven.len(), 0x800, "a nonzero initial value takes one file block");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn data_is_writable_and_initialized() {
+        let opts = PeOptions { entry: "start".into(), ..Default::default() };
+        for (initial, code) in [(0u64, 1), (41, 42)] {
+            let img = link_pe(&[data_object(initial)], &opts).unwrap();
+            let path = std::env::temp_dir().join(format!("juxc-link-data-{}-{initial}.exe", std::process::id()));
+            std::fs::write(&path, &img).unwrap();
+            let status = std::process::Command::new(&path).status().unwrap();
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(status.code(), Some(code));
+        }
     }
 
     #[cfg(windows)]

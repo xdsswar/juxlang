@@ -1,0 +1,18 @@
+count starts at 0
+ids 1 2, count 2, total 4
+next 3
+count now 200, step 2
+before Config
+compute(3)
+Config initializing
+Config: default level 30 origin Point(x: 30, y: 60)
+Config: custom level 30 origin Point(x: 30, y: 60)
+before Derived
+Base initializing
+Derived initializing after base
+created 11, made 11, derived base
+same registry: true, owner main, lookups 2
+before Lazy
+Lazy initializing
+Lazy.value = 7
+Lazy.value again = 7

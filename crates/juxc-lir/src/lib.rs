@@ -76,6 +76,10 @@ pub struct BlockId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DataId(pub u32);
 
+/// A writable global of the module (see [`Module::globals`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GlobalId(pub u32);
+
 /// Two-operand integer operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
@@ -140,6 +144,8 @@ pub enum Inst {
     Const { dst: Reg, value: i64 },
     /// `dst = address of data`.
     DataAddr { dst: Reg, data: DataId },
+    /// `dst = address of a writable global`.
+    GlobalAddr { dst: Reg, global: GlobalId },
     /// `dst = a op b` at width `ty`. When `check` is set (only for `Add`,
     /// `Sub`, `Mul`), a result that does not fit `ty` stops the program with
     /// that message (a [`DataId`] holding a Jux string).
@@ -195,6 +201,9 @@ pub struct Module {
     pub functions: Vec<Function>,
     /// Read-only data, each item 8-byte aligned.
     pub data: Vec<Vec<u8>>,
+    /// Writable globals, each item 8-byte aligned: their initial bytes,
+    /// often all zero (static fields of classes).
+    pub globals: Vec<Vec<u8>>,
     /// Symbol of the function the OS starts the program at.
     pub entry: String,
     /// Symbol the code generator calls when a checked operation fails, with
@@ -218,6 +227,12 @@ impl Module {
     pub fn add_data(&mut self, bytes: Vec<u8>) -> DataId {
         self.data.push(bytes);
         DataId(self.data.len() as u32 - 1)
+    }
+
+    /// Add a writable global holding `bytes` when the program starts.
+    pub fn add_global(&mut self, bytes: Vec<u8>) -> GlobalId {
+        self.globals.push(bytes);
+        GlobalId(self.globals.len() as u32 - 1)
     }
 
     /// Intern a Jux string (length header + bytes), sharing equal ones.
@@ -299,6 +314,11 @@ impl Module {
                             errors.push(format!("{}: data #{} out of range", f.name, data.0));
                         }
                     }
+                    if let Inst::GlobalAddr { global, .. } = inst {
+                        if global.0 as usize >= self.globals.len() {
+                            errors.push(format!("{}: global #{} out of range", f.name, global.0));
+                        }
+                    }
                 }
                 match &block.term {
                     Term::Jump(t) if !block_ok(*t) => {
@@ -326,6 +346,7 @@ impl Inst {
         match self {
             Inst::Const { dst, .. }
             | Inst::DataAddr { dst, .. }
+            | Inst::GlobalAddr { dst, .. }
             | Inst::Bin { dst, .. }
             | Inst::Cmp { dst, .. }
             | Inst::Un { dst, .. }
@@ -340,7 +361,7 @@ impl Inst {
     /// The registers this instruction reads.
     pub fn uses(&self) -> Vec<Reg> {
         match self {
-            Inst::Const { .. } | Inst::DataAddr { .. } | Inst::Alloca { .. } => vec![],
+            Inst::Const { .. } | Inst::DataAddr { .. } | Inst::GlobalAddr { .. } | Inst::Alloca { .. } => vec![],
             Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } => vec![*a, *b],
             Inst::Un { a, .. } | Inst::Trunc { a, .. } => vec![*a],
             Inst::Load { addr, .. } => vec![*addr],
@@ -456,6 +477,12 @@ impl FunctionBuilder {
         dst
     }
 
+    pub fn global_addr(&mut self, global: GlobalId) -> Reg {
+        let dst = self.new_reg();
+        self.push(Inst::GlobalAddr { dst, global });
+        dst
+    }
+
     pub fn bin(&mut self, op: BinOp, ty: Ty, a: Reg, b: Reg, check: Option<DataId>) -> Reg {
         let dst = self.new_reg();
         self.push(Inst::Bin { dst, op, ty, a, b, check });
@@ -527,6 +554,9 @@ impl fmt::Display for Module {
         for (i, d) in self.data.iter().enumerate() {
             writeln!(f, "data #{i} = {}", escape(d))?;
         }
+        for (i, g) in self.globals.iter().enumerate() {
+            writeln!(f, "global #{i} = {}", escape(g))?;
+        }
         for func in &self.functions {
             writeln!(f)?;
             write!(f, "func @{}(", func.name)?;
@@ -572,6 +602,7 @@ fn show_inst(inst: &Inst) -> String {
     match inst {
         Inst::Const { dst, value } => format!("%{} = const {value}", dst.0),
         Inst::DataAddr { dst, data } => format!("%{} = data #{}", dst.0, data.0),
+        Inst::GlobalAddr { dst, global } => format!("%{} = global #{}", dst.0, global.0),
         Inst::Bin { dst, op, ty, a, b, check } => {
             format!("%{} = {op:?} {} %{}, %{}{}", dst.0, ty.name(), a.0, b.0, chk(check))
         }

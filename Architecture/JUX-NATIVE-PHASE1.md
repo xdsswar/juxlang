@@ -57,7 +57,7 @@ Phase 1 compiles programs made of **top-level functions** using:
 | Locals | typed and `var` declarations, `final`, assignment, `+= -= *= /= %= &= \|= ^= <<= >>=`, `++`/`--` prefix and postfix |
 | Expressions | integer, `char`, bool and string literals (`L b s u ub us uL` suffixes), `+ - * / %`, `+% -% *% <<% >>%`, `& \| ^ ~ << >>`, `== != < <= > >=`, `&& \|\| !` (short-circuit), `?:`, integer casts, calls |
 | Structs and records | fields of any type above or another struct or record (nested by value), methods (instance and `static`, overloads, calling each other by bare name), struct constructors with field initializers and `this(...)`, struct construction from all fields in order, record canonical, compact and additional constructors, `record.with(field: value)`, `==`/`!=`, `print`, `@layout(c)` |
-| Classes | fields of any type above (a struct by value, another class by reference), field initializers, constructors with overloads, `this(...)` and `super(...)` (or the parent's no-argument constructor implied), the implied constructor of a class without any, instance and `static` methods, single inheritance with `extends`, `abstract` classes and methods, replacing a method in a subclass (`@Override`), `final` and `private` methods, `super.method()`, nullable class types (`Node?`), `null`, `==`/`!=` by identity, type tests `x => C` with or without a binder, `print` as `Name@0x<address>` |
+| Classes | fields of any type above (a struct by value, another class by reference), field initializers, constructors with overloads, `this(...)` and `super(...)` (or the parent's no-argument constructor implied), the implied constructor of a class without any, instance and `static` methods, static fields (`Type.x`, or `x` inside the class and its subclasses) and `static { }` blocks, single inheritance with `extends`, `abstract` classes and methods, replacing a method in a subclass (`@Override`), `final` and `private` methods, `super.method()`, nullable class types (`Node?`), `null`, `==`/`!=` by identity, type tests `x => C` with or without a binder, `print` as `Name@0x<address>` |
 | Anonymous structs | `{ int x, int y }` as a local, field, parameter or result type; values in full form (`{ int x = 1, var s = "a" }`) and by field names where the place gives the type (`{ x: 1, y: 2 }`, also for named structs and records); printed as `{ x: 1, y: 2 }` (`JUX-ANONYMOUS-STRUCTS.md`) |
 | Statements | `if`/`else if`/`else`, `while`, `do`/`while`, C-style `for`, `break`/`continue` with or without labels, `return`, blocks, `unsafe { }` |
 | Output | `print(x)` of an integer, `char` (as UTF-8), `bool`, `String`, struct, record or object; string interpolation (`$x`, `${expr}`) and `+` concatenation inside `print` |
@@ -117,6 +117,18 @@ method is a direct call. Otherwise it calls a dispatcher generated once per
 replacement directly. No function addresses, indirect calls or relocated
 tables are needed.
 
+**Static fields are globals.** Each lives in the writable `.data` section.
+An initializer that folds to an integer, `bool` or `char` constant is the
+global's initial value, with no code. When a class's statics need code (a
+`static { }` block, or an initializer that does not fold), it gets an
+initializer function guarded by one byte. That function runs the field
+initializers and blocks in textual order, after the parent's initializer.
+The first use of the class from outside it calls the function (§S.4.1):
+reading or writing a static, calling a static method, `new`, or `=>`. Code
+inside the class or a subclass skips the call, since getting there was a
+use. A use that re-enters a class during its initialization sees the
+state so far, as in the default build.
+
 **Objects are not freed yet.** The reference count is in the header, but
 nothing reads it: an object lives until the program ends. Freeing at the
 last reference, and `drop { }`, come with ownership drops (§10). Programs
@@ -136,8 +148,8 @@ hello.jux:1:1: [E0909] error: the native backend does not support classes yet
 
 One run lists every unsupported spot. `E0909` is in the master catalog
 (`JUX-DIAGNOSTICS-ADDENDUM.md` §D.4). Not yet supported: interfaces, generic
-classes, static fields, class operators, properties, `drop` and `init`
-blocks, casts between classes, enums, arrays, strings built at run time,
+classes, static fields of structs and records, class operators, properties,
+`drop` and `init` blocks, casts between classes, enums, arrays, strings built at run time,
 floating point, pointers, lambdas, `switch`, exceptions, generics,
 the standard library, `@extern`, and every target but `windows-x86_64`.
 
@@ -150,6 +162,7 @@ list of blocks; each block is a list of instructions and one terminator.
 |---|---|
 | `Const dst, v` | `dst = v` |
 | `DataAddr dst, #d` | address of read-only datum `d` |
+| `GlobalAddr dst, #g` | address of writable global `g` (initial bytes in `Module::globals`) |
 | `Bin dst, op, ty, a, b [check #m]` | `add sub mul sdiv srem udiv urem and or xor shl sar shr` at width `ty`; `check` stops with message `m` on overflow |
 | `Cmp dst, op, a, b` | `eq ne lt le gt ge ult uge`, result `0`/`1` |
 | `Un dst, op, ty, a [check #m]` | `neg bitnot not` |
@@ -216,7 +229,8 @@ sign-extended result at narrower widths.
 
 ## 5. Object model
 
-`juxc-object::Object` holds `text`, `rdata`, symbols (`name`, section,
+`juxc-object::Object` holds `text`, `rdata`, `data` (writable, with initial
+values), symbols (`name`, section,
 offset) and relocations. Phase 1 uses one relocation kind, `Rel32`
 (`target - (field + 4)`), for `call rel32`, `call [rip+disp32]` and
 `lea r,[rip+disp32]`. All code is position-independent.
@@ -228,11 +242,16 @@ tables and writes a PE32+ console executable:
 
 ```text
 0x000   DOS header (MZ, e_lfanew), PE signature, COFF header, PE32+ optional
-        header, 2 section headers; padded to 0x200
+        header, 2 or 3 section headers; padded to 0x200
 RVA 0x1000  .text   (CODE | EXECUTE | READ)
 RVA next    .rdata  (INITIALIZED_DATA | READ): data, then the import address
             table, import descriptors, lookup tables, hint/name entries, DLL names
+RVA next    .data   (INITIALIZED_DATA | READ | WRITE): writable globals, only
+            when the program has some
 ```
+
+- `.data` is stored in the file only up to its last nonzero byte. The
+  loader zero-fills the rest, so all-zero statics add no file bytes.
 
 - File alignment 0x200, section alignment 0x1000.
 - No base relocations: code is RIP-relative, so the image is still marked
@@ -298,9 +317,8 @@ memory is the figure the program controls. `examples/native/basics.jux`
 Done so far: the full integer family (unsigned types, pointer-sized `int`),
 `char`, Jux's exact panic wording with source locations, and top-level
 constants, structs and records, anonymous structs, and classes with
-inheritance and virtual calls (all in this document). Next: interfaces and
-static fields (module-level mutable state, which needs a writable data
-section in `juxc-object` and `juxc-link`). Remaining: enums and `match`
+inheritance and virtual calls, static fields and `static { }` blocks (all
+in this document). Next: interfaces. Remaining: enums and `match`
 through a HIR layer
 (`juxc-hir`, Rux `Ir/Hir`), ownership drops and reference counting
 (`JUX-NATIVE-BACKEND-STUDY.md` §6), the `pointer<T>` syntax, register

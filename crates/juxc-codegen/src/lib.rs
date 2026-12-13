@@ -30,7 +30,7 @@ pub mod encode;
 use std::collections::HashMap;
 
 use encode::{Asm, Cond, R8, R9, RAX, RBP, RCX, RDX, RSP};
-use juxc_lir::{BinOp, BlockId, Callee, CmpOp, DataId, Function, Inst, Module, Reg, Term, Ty, UnOp};
+use juxc_lir::{BinOp, BlockId, Callee, CmpOp, DataId, Function, GlobalId, Inst, Module, Reg, Term, Ty, UnOp};
 use juxc_object::{Object, Section, Target};
 
 const ARG_REGS: [u8; 4] = [RCX, RDX, R8, R9];
@@ -38,7 +38,7 @@ const ARG_REGS: [u8; 4] = [RCX, RDX, R8, R9];
 /// Generate one object holding every function of `module`. The module should
 /// already be pruned ([`Module::prune`]) and verified.
 pub fn generate(module: &Module) -> Object {
-    let mut cx = ModuleCx { module, obj: Object::new(), asm: Asm::default(), data_syms: HashMap::new() };
+    let mut cx = ModuleCx { module, obj: Object::new(), asm: Asm::default(), data_syms: HashMap::new(), global_syms: HashMap::new() };
     for f in &module.functions {
         cx.function(f);
     }
@@ -51,6 +51,7 @@ struct ModuleCx<'m> {
     obj: Object,
     asm: Asm,
     data_syms: HashMap<DataId, String>,
+    global_syms: HashMap<GlobalId, String>,
 }
 
 /// A rel32 field waiting for a block or stub address inside one function.
@@ -81,6 +82,18 @@ impl<'m> ModuleCx<'m> {
         let off = self.obj.add_rdata(&self.module.data[id.0 as usize]);
         self.obj.define(name.clone(), Section::RData, off);
         self.data_syms.insert(id, name.clone());
+        name
+    }
+
+    /// The symbol of a writable global, emitting it to data on first use.
+    fn global_symbol(&mut self, id: GlobalId) -> String {
+        if let Some(s) = self.global_syms.get(&id) {
+            return s.clone();
+        }
+        let name = format!("__jux_global{}", id.0);
+        let off = self.obj.add_data(&self.module.globals[id.0 as usize]);
+        self.obj.define(name.clone(), Section::Data, off);
+        self.global_syms.insert(id, name.clone());
         name
     }
 
@@ -227,6 +240,12 @@ impl<'m> ModuleCx<'m> {
             }
             Inst::DataAddr { dst, data } => {
                 let sym = self.data_symbol(*data);
+                let at = self.asm.lea_rip(RAX);
+                self.obj.reloc_text(at, Target::Symbol(sym));
+                self.asm.store64(RBP, home(*dst), RAX);
+            }
+            Inst::GlobalAddr { dst, global } => {
+                let sym = self.global_symbol(*global);
                 let at = self.asm.lea_rip(RAX);
                 self.obj.reloc_text(at, Target::Symbol(sym));
                 self.asm.store64(RBP, home(*dst), RAX);

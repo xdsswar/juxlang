@@ -55,7 +55,7 @@ pub(super) enum ConstState<'a> {
     Failed,
 }
 
-fn fits(v: i128, t: JTy) -> bool {
+pub(super) fn fits(v: i128, t: JTy) -> bool {
     let bits = t.bits() as u32;
     if t.is_signed() {
         let lim = 1i128 << (bits - 1);

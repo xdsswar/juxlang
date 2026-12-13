@@ -15,6 +15,7 @@
 mod aggs;
 mod classes;
 mod consts;
+mod statics;
 
 use std::collections::{HashMap, HashSet};
 
@@ -265,6 +266,7 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
     }
     lw.layout_all();
     lw.link_classes();
+    lw.declare_statics();
 
     // Signatures next, so calls resolve in any order.
     let mut bodies: Vec<(&FnDecl, Sig)> = Vec::new();
@@ -305,6 +307,7 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
     for name in names {
         let _ = lw.constant(&name);
     }
+    lw.fold_statics();
 
     let main = lw.fns.get("main").and_then(|v| v.iter().find(|s| s.params.is_empty())).cloned();
     for (f, sig) in &bodies {
@@ -313,6 +316,7 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
     }
     lw.lower_members(members);
     lw.lower_class_members(class_members);
+    lw.lower_clinits();
     match main {
         Some(m) => juxc_sys::add_shims(&mut lw.module, &m.symbol, m.ret.is_some()),
         None => {
@@ -340,6 +344,8 @@ enum Body<'a> {
     RecordExtra(&'a Block),
     /// A class constructor, or the implied one of a class without any.
     ClassCtor(Option<&'a Block>),
+    /// A class's static initializer (`statics.rs`).
+    ClassInit,
 }
 
 /// What a body belongs to.
@@ -481,6 +487,7 @@ impl Lowerer<'_> {
                 }
                 Body::RecordExtra(b) => cx.block(b),
                 Body::ClassCtor(b) => cx.class_ctor(b),
+                Body::ClassInit => cx.class_init(),
                 Body::RecordCanonical(compact) => {
                     if let Some(b) = compact {
                         cx.block(b)?;
@@ -868,23 +875,36 @@ impl FnCx<'_, '_> {
                 (_, p) => merged.push(p),
             }
         }
+        // Every value is computed before anything is written, as the default
+        // build forms the whole line first: a call inside the line that
+        // prints (or initializes a class) writes before the line does.
+        let mut writes: Vec<(String, Reg)> = Vec::new();
         for p in merged {
             match p {
                 Piece::Lit(s) => {
                     let d = self.msg(&s);
                     let r = self.b.data_addr(d);
-                    self.b.call(Callee::Func(juxc_sys::WRITE_STR.into()), vec![r], None);
+                    writes.push((juxc_sys::WRITE_STR.into(), r));
                 }
                 Piece::Val(e) => {
-                    let (r, t) = self.expr(&e, None)?;
+                    let (mut r, t) = self.expr(&e, None)?;
                     let f = match t {
-                        JTy::Agg(id) => self.lw.show_fn(id),
+                        JTy::Agg(id) => {
+                            // A copy, so a later value changing it is not seen.
+                            let slot = self.agg_slot(id);
+                            self.copy_agg(slot, r, id);
+                            r = slot;
+                            self.lw.show_fn(id)
+                        }
                         JTy::Obj(_) | JTy::Null => self.lw.show_obj_fn(),
                         t => aggs::writer(t).to_string(),
                     };
-                    self.b.call(Callee::Func(f), vec![r], None);
+                    writes.push((f, r));
                 }
             }
+        }
+        for (f, r) in writes {
+            self.b.call(Callee::Func(f), vec![r], None);
         }
         Ok(())
     }
@@ -904,7 +924,8 @@ impl FnCx<'_, '_> {
             Expr::Path(p)
                 if p.segments.len() == 1
                     && self.lookup(&p.segments[0].text).is_none()
-                    && self.this_field_ty(&p.segments[0].text).is_none() =>
+                    && self.this_field_ty(&p.segments[0].text).is_none()
+                    && self.static_by_name(&p.segments[0].text).is_none() =>
             {
                 match self.lw.constant(&p.segments[0].text) {
                     Some(c) => out.push(Piece::Lit(c?.0.render())),
@@ -942,13 +963,18 @@ impl FnCx<'_, '_> {
             Expr::Literal(Literal::String(_)) | Expr::InterpString(_) => Some(JTy::Str),
             Expr::Path(p) if p.segments.len() == 1 => {
                 let name = &p.segments[0].text;
-                match self.lookup(name).map(|l| l.ty).or_else(|| self.this_field_ty(name)) {
+                let found = self.lookup(name).map(|l| l.ty).or_else(|| self.this_field_ty(name));
+                match found.or_else(|| self.static_by_name(name).map(|s| self.static_ty(s))) {
                     Some(t) => Some(t),
                     None => match self.lw.constant(name) {
                         Some(c) => Some(c?.1),
                         None => return self.skip(p.span, &format!("the name `{name}` here")),
                     },
                 }
+            }
+            Expr::Field(f) if self.static_of(&f.object, &f.field.text).is_some() => {
+                let s = self.static_of(&f.object, &f.field.text).expect("checked");
+                Some(self.static_ty(s))
             }
             Expr::Field(f) => match self.type_of(&f.object)? {
                 Some(JTy::Agg(id)) => match self.lw.aggs[id as usize].field(&f.field.text) {
@@ -1112,7 +1138,19 @@ impl FnCx<'_, '_> {
                 if self.print_call(e).is_some() {
                     return self.skip(c.span, "`print` used as a value");
                 }
-                return match self.target(c)? {
+                let target = self.target(c)?;
+                // `Type.method(...)` from outside the class initializes it.
+                if let (Target::Func(sig), Expr::Field(f)) = (&target, &*c.callee) {
+                    if let Expr::Path(p) = &*f.object {
+                        let name = &p.segments[0].text;
+                        if !sig.this && p.segments.len() == 1 && self.lookup(name).is_none() && self.this_field_ty(name).is_none() {
+                            if let Some(&id) = self.lw.class_ids.get(name.as_str()) {
+                                self.ensure_init(id);
+                            }
+                        }
+                    }
+                }
+                return match target {
                     Target::Func(sig) => {
                         let this = if sig.this { self.this } else { None };
                         self.emit_call(&sig, this, &c.args)
@@ -1377,8 +1415,15 @@ impl FnCx<'_, '_> {
                 let name = &p.segments[0].text;
                 match self.lookup(name) {
                     Some(l) => Some(Self::local_place(l)),
-                    None => self.this_field(name),
+                    None => match self.this_field(name) {
+                        Some(p) => Some(p),
+                        None => self.static_by_name(name).map(|s| self.static_place(s)),
+                    },
                 }
+            }
+            Expr::Field(f) if self.static_of(&f.object, &f.field.text).is_some() => {
+                let s = self.static_of(&f.object, &f.field.text).expect("checked");
+                Some(self.static_place(s))
             }
             Expr::Field(f) => match self.type_of(&f.object)? {
                 Some(JTy::Agg(id)) => {

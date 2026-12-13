@@ -1,0 +1,141 @@
+// Static fields and `static { }` blocks: per-class state, initialized
+// lazily on the first use of the class, in textual order.
+
+struct Point {
+    int x;
+    int y;
+}
+
+class Counter {
+    static int count = 0;
+    static final int STEP = 2;
+    static long total;
+
+    int id;
+
+    Counter() {
+        count += 1;
+        id = count;
+        total = total + STEP;
+    }
+
+    static int next() {
+        count++;
+        return count;
+    }
+}
+
+class Config {
+    static String name = "default";
+    static int level = compute(3);
+    static Point origin;
+
+    static {
+        print("Config initializing");
+        origin = new Point(level, level * 2);
+    }
+
+    static int compute(int n) {
+        print($"compute(${n})");
+        return n * 10;
+    }
+
+    static void show() {
+        print($"Config: ${name} level ${level} origin ${origin}");
+    }
+}
+
+class Base {
+    static int created = 0;
+    static String tag;
+
+    static {
+        print("Base initializing");
+        tag = "base";
+    }
+
+    Base() {
+        created++;
+    }
+
+    int made() {
+        return created;
+    }
+}
+
+class Derived extends Base {
+    static String label;
+
+    static {
+        print($"Derived initializing after ${Base.tag}");
+        label = "derived";
+    }
+
+    Derived() {
+        super();
+        created += 10;
+    }
+}
+
+class Registry {
+    static Registry? instance = null;
+    static int lookups;
+
+    String owner;
+
+    Registry(String owner) {
+        this.owner = owner;
+    }
+
+    static Registry get() {
+        lookups++;
+        Registry? cur = instance;
+        if (cur != null) {
+            return cur;
+        }
+        Registry made = new Registry("main");
+        instance = made;
+        return made;
+    }
+}
+
+class Lazy {
+    static {
+        print("Lazy initializing");
+    }
+
+    static int value = 7;
+}
+
+void main() {
+    // Folded initial values: no initializer function runs.
+    print($"count starts at ${Counter.count}");
+    Counter a = new Counter();
+    Counter b = new Counter();
+    print($"ids ${a.id} ${b.id}, count ${Counter.count}, total ${Counter.total}");
+    print($"next ${Counter.next()}");
+    Counter.count = 100;
+    Counter.count *= 2;
+    print($"count now ${Counter.count}, step ${Counter.STEP}");
+
+    // Initializers that need code run on first use, in textual order.
+    print("before Config");
+    Config.show();
+    Config.name = "custom";
+    Config.show();
+
+    // A parent initializes before its child.
+    print("before Derived");
+    Derived d = new Derived();
+    print($"created ${Base.created}, made ${d.made()}, ${Derived.label} ${Base.tag}");
+
+    // A static holding an object, starting as null.
+    Registry r1 = Registry.get();
+    Registry r2 = Registry.get();
+    print($"same registry: ${r1 == r2}, owner ${r1.owner}, lookups ${Registry.lookups}");
+
+    // A static block before a field still runs first.
+    print("before Lazy");
+    print($"Lazy.value = ${Lazy.value}");
+    print($"Lazy.value again = ${Lazy.value}");
+}

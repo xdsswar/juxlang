@@ -83,6 +83,10 @@ pub(super) struct Class<'s> {
     /// Methods the class declares, by name.
     pub methods: HashMap<String, Vec<Meth>>,
     pub ctors: Vec<Sig>,
+    /// Static fields, in declaration order.
+    pub statics: Vec<super::statics::Static<'s>>,
+    /// The initializer function, when the statics need code at run time.
+    pub clinit: Option<super::statics::Clinit>,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -129,10 +133,9 @@ impl<'s> Lowerer<'s> {
             (!d.implements.is_empty(), "interfaces"),
             (!d.operators.is_empty(), "operator overloads"),
             (!d.properties.is_empty(), "properties"),
-            (!d.init_blocks.is_empty() || !d.static_init_blocks.is_empty(), "`init` and `static` blocks"),
+            (!d.init_blocks.is_empty(), "`init` blocks"),
             (!d.drop_blocks.is_empty(), "`drop` blocks"),
             (!d.nested_types.is_empty(), "nested types"),
-            (d.fields.iter().any(|f| f.is_static), "static fields"),
             (d.fields.iter().any(|f| f.is_weak || f.is_ref), "`weak` and `ref` fields"),
         ];
         if let Some((_, what)) = unsupported.iter().find(|(bad, _)| *bad) {
@@ -159,6 +162,8 @@ impl<'s> Lowerer<'s> {
             laid: Laid::Todo,
             methods: HashMap::new(),
             ctors: Vec::new(),
+            statics: Vec::new(),
+            clinit: None,
         });
     }
 
@@ -219,7 +224,7 @@ impl<'s> Lowerer<'s> {
             }
             let inherited = fields.len();
             let d = self.classes[id as usize].decl;
-            for f in &d.fields {
+            for f in d.fields.iter().filter(|f| !f.is_static) {
                 let Some(t) = &f.ty else {
                     self.unsupported(f.span, "a field without a declared type");
                     return Err(Skip);
@@ -478,6 +483,7 @@ impl FnCx<'_, '_> {
 
     /// `new C(args)`: zeroed heap memory, the header, then the constructor.
     pub(super) fn construct_obj(&mut self, id: u16, args: &[Expr], span: Span) -> R<Reg> {
+        self.ensure_init(id);
         let (size, cid) = (self.lw.classes[id as usize].size, self.lw.classes[id as usize].cid);
         if self.lw.classes[id as usize].decl.is_abstract {
             let what = format!("`new` of the abstract class `{}`", self.lw.classes[id as usize].name);
@@ -553,6 +559,7 @@ impl FnCx<'_, '_> {
     /// `value => C`: whether the object's class is `C` or a subclass; `null`
     /// is no class.
     pub(super) fn type_test(&mut self, obj: Reg, id: u16) -> Reg {
+        self.ensure_init(id);
         let (lo, hi) = (self.lw.classes[id as usize].cid, self.lw.classes[id as usize].last);
         let slot = self.b.alloca(8);
         let zero = self.b.konst(0);

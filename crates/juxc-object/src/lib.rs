@@ -1,7 +1,8 @@
 //! `juxc-object` — the object model of the Jux native backend.
 //!
 //! An [`Object`] is what the code generator produces and the linker consumes:
-//! machine code in `text`, read-only bytes in `rdata`, the symbols they define,
+//! machine code in `text`, read-only bytes in `rdata`, writable bytes in
+//! `data` (their initial values), the symbols they define,
 //! and the relocations that still need addresses. It plays the role of Rux's
 //! RCU object (`ref-only/Rux-main/Compiler/Object/Rcu`, MIT) and is
 //! format-neutral: the PE, ELF and Mach-O writers all read it.
@@ -18,6 +19,8 @@
 pub enum Section {
     Text,
     RData,
+    /// Writable data, such as the static fields of classes.
+    Data,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +60,7 @@ pub struct Reloc {
 pub struct Object {
     pub text: Vec<u8>,
     pub rdata: Vec<u8>,
+    pub data: Vec<u8>,
     pub symbols: Vec<Symbol>,
     pub relocs: Vec<Reloc>,
 }
@@ -81,6 +85,16 @@ impl Object {
         }
         let at = self.rdata.len() as u32;
         self.rdata.extend_from_slice(bytes);
+        at
+    }
+
+    /// Append `bytes` to `data` at an 8-byte boundary and return their offset.
+    pub fn add_data(&mut self, bytes: &[u8]) -> u32 {
+        while self.data.len() % 8 != 0 {
+            self.data.push(0);
+        }
+        let at = self.data.len() as u32;
+        self.data.extend_from_slice(bytes);
         at
     }
 
