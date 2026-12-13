@@ -20,6 +20,8 @@ juxc-parse        = { workspace = true }
 juxc-resolve      = { workspace = true }
 juxc-tycheck      = { workspace = true }
 juxc-backend-rust = { workspace = true }
+# The native backend (JUX-NATIVE-PHASE1.md), selected by `--backend native`.
+juxc-native       = { workspace = true }
 # Foreign-API → `.jux.d` stub generation (JUX-BINDGEN-ADDENDUM.md §G): the
 # driver pipes a bound crate's rustdoc JSON through bindgen and caches the
 # rendered Jux stub under `.jux-stubs/`.

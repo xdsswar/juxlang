@@ -1,0 +1,15 @@
+[package]
+name = "juxc-lir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Low-level IR of the Jux native backend (JUX-NATIVE-PHASE1.md)."
+
+[lints]
+workspace = true
+
+[dependencies]
+

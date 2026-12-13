@@ -1,0 +1,46 @@
+// Native backend phase 1 (Architecture/JUX-NATIVE-PHASE1.md): every construct
+// the native backend compiles today. Run: juxc --backend native --run <this file>
+
+int add(int a, int b) { return a + b; }
+long fact(int n) {
+    long r = 1;
+    for (int i = 2; i <= n; i++) { r = r * i; }
+    return r;
+}
+int fib(int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+bool isEven(int n) { return n % 2 == 0; }
+int sum6(int a, int b, int c, int d, int e, int f) { return a + b + c + d + e + f; }
+int twice(int x) { return x * 2; }
+long twice(long x) { return x * 2; }
+
+public void main() {
+    print("Hello, world!");
+    final String test = "Loco this is nice";
+    print($"Hello, world! . ${test}");
+    int x = add(40, 2);
+    print($"x = ${x}");
+    print("fact(20) = " + fact(20));
+    print($"fib(20) = ${fib(20)}");
+    print($"even? ${isEven(10)} ${isEven(7)}");
+    print($"sum6 = ${sum6(1, 2, 3, 4, 5, 6)}");
+    print($"twice int ${twice(21)} long ${twice(5000000000L)}");
+    int n = 0;
+    outer:
+    while (true) {
+        n += 1;
+        if (n % 3 == 0) { continue; }
+        if (n > 10) { break outer; }
+        do { n++; } while (false);
+    }
+    print($"n = $n");
+    long big = -9223372036854775807L - 1L;
+    print($"min long = ${big}");
+    byte b = (byte) 300;
+    print($"(byte)300 = ${b}");
+    int w = 2147483647 +% 1;
+    print($"wrap = ${w}");
+    print(-17 / 5);
+    print(-17 % 5);
+    print(1 << 10);
+    print(!true || false && true);
+}

@@ -660,6 +660,7 @@ code, and all of `E0506`–`E0510` are emitted today.
 | `E0906`  | The program could not be linked: a native library named by `@extern(lib=...)` or `[ffi.*]` was not found, or the linker failed | Build system §B.14 / `ERRATA.md` E116 |
 | `E0907`  | A `.jux.d` stub has a body, or stops parsing as declarations and reads as statements: an internal bindgen error, reported against the stub with the line it stopped at, never as a duplicate `main` of the program | Bindgen §G.12 / `ERRATA.md` E128 |
 | `E0908`  | A linkage the target cannot provide: `linkage = "framework"` in an `[ffi.*]` entry on a non-Apple target (dynamic linkage in the `core` profile, §B.14.6, is the same code and is not checked yet) | Build system §B.14.6 / `ERRATA.md` E116 |
+| `E0909`  | Not yet available in a native build: the program uses a construct a native build cannot compile yet. The program is valid Jux and builds the default way | `JUX-NATIVE-PHASE1.md` §2 |
 | `E0909`  | C++ template referenced without `instantiate` *(reserved)*   | Bindgen §G.8.4 / `ERRATA.md` E25 |
 | `E0910`  | `init` block escapes `this` *(reserved)*                     | Missing-defs §M.1.3            |
 | `E0930`  | Conflicting operator declarations (`<=>` plus an individual ordering operator); also: auto-derive cannot satisfy required interface | Operators §O.2.1 / §O.5.1 |

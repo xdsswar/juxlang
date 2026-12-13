@@ -1,0 +1,15 @@
+[package]
+name = "juxc-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OS shims of the Jux native backend, built as LIR: entry point, console output, panic. Not a runtime."
+
+[lints]
+workspace = true
+
+[dependencies]
+juxc-lir = { workspace = true }

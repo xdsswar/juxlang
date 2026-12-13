@@ -1,0 +1,22 @@
+[package]
+name = "juxc-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Jux native backend: lowers checked Jux to LIR and drives codegen and linking."
+
+[lints]
+workspace = true
+
+[dependencies]
+juxc-ast         = { workspace = true }
+juxc-source      = { workspace = true }
+juxc-diagnostics = { workspace = true }
+juxc-lir         = { workspace = true }
+juxc-codegen     = { workspace = true }
+juxc-object      = { workspace = true }
+juxc-link        = { workspace = true }
+juxc-sys         = { workspace = true }

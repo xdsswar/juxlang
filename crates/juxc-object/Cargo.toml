@@ -1,0 +1,15 @@
+[package]
+name = "juxc-object"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Object model of the Jux native backend: sections, symbols, relocations."
+
+[lints]
+workspace = true
+
+[dependencies]
+

@@ -1,0 +1,16 @@
+[package]
+name = "juxc-codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "x86-64 code generator of the Jux native backend."
+
+[lints]
+workspace = true
+
+[dependencies]
+juxc-lir    = { workspace = true }
+juxc-object = { workspace = true }

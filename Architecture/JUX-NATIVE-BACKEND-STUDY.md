@@ -1,7 +1,8 @@
 # Jux Native Backend Study
 
-**Status:** study, branch `native-compiler`. Nothing here is decided until it is
-moved into an addendum. Reference implementation: `ref-only/Rux-main` (MIT,
+**Status:** study, branch `native-compiler`. Phase 1 (section 8) is
+implemented: see `JUX-NATIVE-PHASE1.md`. The rest is a plan until it moves into
+an addendum. Reference implementation: `ref-only/Rux-main` (MIT,
 Copyright 2025-2026 Ivan Muzyka and Rux Contributors).
 
 ## 1. Goal
@@ -265,16 +266,23 @@ Binary size and memory are first-class requirements, checked in CI.
 - **Memory returns immediately:** every free happens where the value dies, so
   peak memory is the live data, with no garbage waiting for a collection.
 
-**Targets** (ours, to measure against, not Rux claims):
+**Targets and measurements** (hello world, Windows 11 x86-64; details in
+`JUX-NATIVE-PHASE1.md` §8):
 
-| Program | Size (Windows x86-64, release) | Peak memory |
-|---|---|---|
-| hello world | <= 8 KB | <= 1 MB working set |
-| hello world, today via rustc | to be measured | to be measured |
+| | Target | Native (phase 1) | Rust backend `--release` |
+|---|---|---|---|
+| Executable size | <= 8 KB | **1,536 bytes** | 176,128 bytes |
+| Peak private memory | <= 512 KB | **~456 KB** | ~736–792 KB |
+| Peak working set | not a target | ~3.2 MB | ~4.3–4.8 MB |
+
+The first draft targeted a working set of 1 MB. That cannot be met by any
+Windows process: the working set includes the shared pages of `ntdll` and
+`kernel32` and the console attachment, about 3 MB. Private memory is the part
+the program controls, so it is the target.
 
 ## 8. Phases
 
-1. **Hello world, Windows x86-64:** LIR, x86-64 codegen, COFF/PE writer,
+1. **Done.** **Hello world, Windows x86-64:** LIR, x86-64 codegen, COFF/PE writer,
    `juxc-sys` entry point and console write. Behind `--backend native`.
    Measure size and working set against today's rustc output.
 2. **Core language:** HIR lowering of structs, enums, `match`, generics, classes
@@ -288,7 +296,8 @@ Binary size and memory are first-class requirements, checked in CI.
 
 ## 9. Open decisions
 
-1. Port Rux's code into Rust crates (section 3): confirm.
+1. ~~Port Rux's code into Rust crates (section 3)~~: confirmed; the native
+   backend follows Rux's architecture in Rust crates inside `juxc`.
 2. Jux std moves off Rust's std onto `juxc-sys` + a Jux std; Rust std stays
    reachable through the shim. Supersedes the "Rust std is Jux std" rule once
    confirmed.

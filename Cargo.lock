@@ -492,6 +492,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "juxc-codegen"
+version = "0.0.1"
+dependencies = [
+ "juxc-lir",
+ "juxc-object",
+]
+
+[[package]]
 name = "juxc-diagnostics"
 version = "0.0.1"
 dependencies = [
@@ -508,6 +516,7 @@ dependencies = [
  "juxc-bindgen",
  "juxc-diagnostics",
  "juxc-lex",
+ "juxc-native",
  "juxc-parse",
  "juxc-resolve",
  "juxc-source",
@@ -530,6 +539,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "juxc-link"
+version = "0.0.1"
+dependencies = [
+ "juxc-object",
+]
+
+[[package]]
+name = "juxc-lir"
+version = "0.0.1"
+
+[[package]]
 name = "juxc-lsp"
 version = "0.0.1"
 dependencies = [
@@ -546,6 +566,24 @@ dependencies = [
  "tokio",
  "tower-lsp",
 ]
+
+[[package]]
+name = "juxc-native"
+version = "0.0.1"
+dependencies = [
+ "juxc-ast",
+ "juxc-codegen",
+ "juxc-diagnostics",
+ "juxc-link",
+ "juxc-lir",
+ "juxc-object",
+ "juxc-source",
+ "juxc-sys",
+]
+
+[[package]]
+name = "juxc-object"
+version = "0.0.1"
 
 [[package]]
 name = "juxc-parse"
@@ -571,6 +609,13 @@ dependencies = [
 [[package]]
 name = "juxc-source"
 version = "0.0.1"
+
+[[package]]
+name = "juxc-sys"
+version = "0.0.1"
+dependencies = [
+ "juxc-lir",
+]
 
 [[package]]
 name = "juxc-tycheck"

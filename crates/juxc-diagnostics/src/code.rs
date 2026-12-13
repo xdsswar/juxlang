@@ -1362,6 +1362,11 @@ pub enum Code {
     /// Frameworks exist only there, and rustc's `-l framework=` is refused
     /// everywhere else.
     E0908_LinkageUnavailable,
+    /// E0909 -- **not yet available in a native build**: the program uses a
+    /// construct that a native build (no Rust toolchain involved) cannot
+    /// compile yet. The program is valid Jux and builds the default way; the
+    /// list of what a native build compiles is in JUX-NATIVE-PHASE1.md §2.
+    E0909_NativeUnsupported,
     /// W0906 -- **an `[ffi.*]` entry no `@extern` block names.** It is left
     /// out of the build script rather than linked for nothing: an unused
     /// `linkage = "framework"` entry used to fail every non-Apple build.
@@ -1588,6 +1593,7 @@ impl Code {
             Code::E0906_LinkFailed               => "E0906",
             Code::E0907_StubBody                 => "E0907",
             Code::E0908_LinkageUnavailable       => "E0908",
+            Code::E0909_NativeUnsupported        => "E0909",
             Code::W0906_UnusedFfiEntry           => "W0906",
         }
     }

@@ -431,10 +431,43 @@ where
         ) -> RustCrate
         + 'static,
 {
+    let Some(a) = analyze_workspace(sources, cfg) else {
+        return Ok(CompileResult { crate_: None, diagnostics: Vec::new(), sources: Vec::new() });
+    };
+    let crate_ = if a.has_errors {
+        None
+    } else {
+        // Backend: emit one Rust crate with each unit's output
+        // wrapped in its package modules. The first source file's
+        // path drives source-map markers for the `main` unit; the
+        // others get their own markers via per-unit source refs.
+        // The crate keeps the checked program, so the build can lower a
+        // function again at the safe level if rustc refuses it (gap 34).
+        Some(self_heal::lower_healable(a.units, a.typed.symbols, a.typed.expr_types, &a.sources, lower))
+    };
+    Ok(CompileResult { crate_, diagnostics: a.diagnostics, sources: a.sources })
+}
+
+/// The front end's finished work over one workspace, shared by the Rust and
+/// the native backend.
+struct Analyzed {
+    units: Vec<juxc_ast::CompilationUnit>,
+    typed: juxc_tycheck::TypeCheckResult,
+    diagnostics: Vec<Diagnostic>,
+    sources: Vec<SourceFile>,
+    /// Index of the first of the user's own units (the rest are the stdlib,
+    /// the `rust.std` stubs and generated units).
+    user_start: usize,
+    has_errors: bool,
+}
+
+/// Lex, parse, resolve and check `sources` with the stdlib prepended. `None`
+/// when there are no sources.
+fn analyze_workspace(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts) -> Option<Analyzed> {
     let profile = cfg.profile();
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     if sources.is_empty() {
-        return Ok(CompileResult { crate_: None, diagnostics, sources: Vec::new() });
+        return None;
     }
 
     // Auto-prepend `jux.std/*` sources so user code sees the
@@ -554,19 +587,35 @@ where
         .iter()
         .any(|d| matches!(d.severity, Severity::Error));
 
-    let crate_ = if has_errors {
-        None
-    } else {
-        // Backend: emit one Rust crate with each unit's output
-        // wrapped in its package modules. The first source file's
-        // path drives source-map markers for the `main` unit; the
-        // others get their own markers via per-unit source refs.
-        // The crate keeps the checked program, so the build can lower a
-        // function again at the safe level if rustc refuses it (gap 34).
-        Some(self_heal::lower_healable(units, typed.symbols, typed.expr_types, &sources, lower))
-    };
+    Some(Analyzed { units, typed, diagnostics, sources, user_start, has_errors })
+}
 
-    Ok(CompileResult { crate_, diagnostics, sources })
+/// Result of a native-backend compile (`juxc --backend native`).
+pub struct NativeCompileResult {
+    /// The executable, or `None` when any diagnostic is an error.
+    pub output: Option<juxc_native::NativeOutput>,
+    /// Front-end diagnostics, then the native backend's own (`E0909`).
+    pub diagnostics: Vec<Diagnostic>,
+    pub sources: Vec<SourceFile>,
+}
+
+/// Run the full front end, then the native backend instead of the Rust one
+/// (JUX-NATIVE-PHASE1.md). No Rust is generated and no tool is invoked.
+pub fn compile_native_cfg(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts) -> NativeCompileResult {
+    let Some(mut a) = analyze_workspace(sources, cfg) else {
+        return NativeCompileResult { output: None, diagnostics: Vec::new(), sources: Vec::new() };
+    };
+    if a.has_errors {
+        return NativeCompileResult { output: None, diagnostics: a.diagnostics, sources: a.sources };
+    }
+    let output = match juxc_native::compile(&a.units, a.user_start) {
+        Ok(out) => Some(out),
+        Err(diags) => {
+            a.diagnostics.extend(diags);
+            None
+        }
+    };
+    NativeCompileResult { output, diagnostics: a.diagnostics, sources: a.sources }
 }
 
 /// `compile_workspace` variant that emits a `jux test` binary

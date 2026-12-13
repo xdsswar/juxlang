@@ -54,6 +54,17 @@ impl DiagnosticFormat {
     }
 }
 
+/// `--backend`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum BackendArg {
+    /// Generate Rust and build it with cargo (the default).
+    Rust,
+    /// Generate machine code and link the executable in-process: no Rust,
+    /// no cargo, no linker (JUX-NATIVE-PHASE1.md). Phase 1 compiles a subset
+    /// of Jux for windows-x86_64.
+    Native,
+}
+
 /// `--color`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ColorArg {
@@ -131,6 +142,15 @@ struct Cli {
     /// the only value.
     #[arg(short = 'W', value_name = "error", value_parser = ["error"])]
     warnings: Option<String>,
+
+    /// Which backend produces the program: `rust` (default) or `native`.
+    #[arg(long, value_enum, default_value_t = BackendArg::Rust)]
+    backend: BackendArg,
+
+    /// With `--backend native`: also write the program's LIR next to the
+    /// executable, as `<name>.lir`.
+    #[arg(long)]
+    emit_lir: bool,
 
     /// When the build fails after the program was accepted, also print the
     /// build tools' own report (the full linker command line, for one).
@@ -228,6 +248,10 @@ fn run_juxc(cli: Cli) -> Result<Option<ExitCode>> {
             .iter()
             .any(|d| matches!(d.severity, juxc_diagnostics::Severity::Error));
         return Ok(if any_error { Some(ExitCode::from(1)) } else { None });
+    }
+
+    if cli.backend == BackendArg::Native {
+        return run_native(&cli, sources, &facts, &files, manifest.as_ref());
     }
 
     let result = juxc_driver::compile_workspace_cfg(sources, &facts)?;
@@ -340,6 +364,55 @@ fn run_juxc(cli: Cli) -> Result<Option<ExitCode>> {
         return Ok(Some(ExitCode::from(code)));
     }
 
+    Ok(None)
+}
+
+/// `--backend native`: compile, write `<name>.exe` (by default under
+/// `target/native/` of the project root or the input's folder), and run it
+/// with `--run`. Neither cargo nor any other tool is invoked.
+fn run_native(
+    cli: &Cli,
+    sources: Vec<juxc_source::SourceFile>,
+    facts: &juxc_driver::CfgFacts,
+    files: &[PathBuf],
+    manifest: Option<&juxc_driver::Manifest>,
+) -> Result<Option<ExitCode>> {
+    let result = juxc_driver::compile_native_cfg(sources, facts);
+    report(cli, &result.diagnostics, &result.sources);
+    let any_error = result
+        .diagnostics
+        .iter()
+        .any(|d| matches!(d.severity, juxc_diagnostics::Severity::Error));
+    let Some(out) = result.output.filter(|_| !any_error) else {
+        return Ok(Some(ExitCode::from(1)));
+    };
+    let name = cli
+        .name
+        .clone()
+        .or_else(|| manifest.and_then(|m| m.bins.first()).map(|b| b.name.clone()))
+        .unwrap_or_else(|| default_crate_name(&cli.inputs, &files[0]));
+    let dir = cli.emit_dir.clone().unwrap_or_else(|| {
+        let parent = files[0].parent().unwrap_or_else(|| Path::new("."));
+        find_project_root(parent).unwrap_or_else(|| parent.to_path_buf()).join("target").join("native")
+    });
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let exe = dir.join(format!("{name}.exe"));
+    std::fs::write(&exe, &out.image).with_context(|| format!("writing {}", exe.display()))?;
+    if cli.emit_lir {
+        let lir = dir.join(format!("{name}.lir"));
+        std::fs::write(&lir, &out.lir).with_context(|| format!("writing {}", lir.display()))?;
+    }
+    eprintln!(
+        "juxc: built {} with the native backend ({} bytes: {} code, {} data)",
+        exe.display(),
+        out.image.len(),
+        out.text_size,
+        out.rdata_size,
+    );
+    if cli.run {
+        let status = Command::new(&exe).status().with_context(|| format!("running {}", exe.display()))?;
+        return Ok(Some(ExitCode::from(status.code().unwrap_or(1) as u8)));
+    }
     Ok(None)
 }
 

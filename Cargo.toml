@@ -12,6 +12,12 @@ members = [
     "crates/juxc-driver",
     "crates/juxc-lsp",
     "crates/juxc-bindgen",
+    "crates/juxc-lir",
+    "crates/juxc-object",
+    "crates/juxc-codegen",
+    "crates/juxc-link",
+    "crates/juxc-sys",
+    "crates/juxc-native",
     "bin/juxc",
     "bin/jux",
     "xtask",
@@ -57,6 +63,13 @@ juxc-backend-rust  = { path = "crates/juxc-backend-rust",  version = "0.0.1" }
 juxc-driver        = { path = "crates/juxc-driver",        version = "0.0.1" }
 juxc-lsp           = { path = "crates/juxc-lsp",           version = "0.0.1" }
 juxc-bindgen       = { path = "crates/juxc-bindgen",       version = "0.0.1" }
+# Native backend (Architecture/JUX-NATIVE-BACKEND-STUDY.md, JUX-NATIVE-PHASE1.md).
+juxc-lir           = { path = "crates/juxc-lir",           version = "0.0.1" }
+juxc-object        = { path = "crates/juxc-object",        version = "0.0.1" }
+juxc-codegen       = { path = "crates/juxc-codegen",       version = "0.0.1" }
+juxc-link          = { path = "crates/juxc-link",          version = "0.0.1" }
+juxc-sys           = { path = "crates/juxc-sys",           version = "0.0.1" }
+juxc-native        = { path = "crates/juxc-native",        version = "0.0.1" }
 
 # Shared external dependencies. Keep this list short and intentional.
 anyhow      = "1"
