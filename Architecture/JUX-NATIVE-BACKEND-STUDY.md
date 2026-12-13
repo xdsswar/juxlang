@@ -1,0 +1,241 @@
+# Jux Native Backend Study
+
+**Status:** study, branch `native-compiler`. Nothing here is decided until it is
+moved into an addendum. Reference implementation: `ref-only/Rux-main` (MIT,
+Copyright 2025-2026 Ivan Muzyka and Rux Contributors).
+
+## 1. Goal
+
+Replace `juxc-backend-rust` + `cargo`/`rustc` with a compiler back end of our
+own, keeping Jux syntax, features and the existing front end
+(`juxc-lex`, `juxc-parse`, `juxc-resolve`, `juxc-tycheck`).
+
+Hard requirements:
+
+1. **Self-contained.** Jux code reaches a native executable with no assembler,
+   C compiler or system linker.
+2. **Link anything.** C, C++, Rust and Rux sources, objects and libraries,
+   static or shared, both directions.
+3. **C/C++ pointers.** Raw pointers with arithmetic, casts and C layout.
+4. **No manual freeing, no GC.** The compiler frees memory, as Rust does.
+5. **Tiny and lean.** Small binaries, low memory use, pay only for what is used.
+
+## 2. What Rux gives us
+
+Rux is a C++26 compiler (~160k lines) with its own x86-64 and AArch64 code
+generators, its own object format (RCU) and its own PE, ELF and Mach-O writers,
+for 8 targets (Windows, Linux, macOS, FreeBSD x x86-64, AArch64).
+
+```text
+Lexer -> Syntax -> Semantic -> AST->HIR -> HIR passes -> HIR->LIR -> LIR opt
+      -> x86-64 / AArch64 codegen -> RCU objects -> link graph -> PE / ELF / Mach-O
+```
+
+| Rux area | Lines | Jux today | Plan |
+|---|---|---|---|
+| Lexer, Syntax | 12k | `juxc-lex`, `juxc-parse` | keep ours |
+| Semantic, Types | 39k | `juxc-resolve`, `juxc-tycheck` | keep ours, adopt Rux's type set |
+| Ir (HIR, LIR) | 3.8k | none | port |
+| Lowering (AST->HIR->LIR) | 17k | none | port HIR->LIR, write Jux AST->HIR |
+| Optimization | 11k | rustc/LLVM | port |
+| CodeGen (x86-64, AArch64) | 36k | `juxc-backend-rust` (80k) | port |
+| Object (RCU), Linker | 9.5k | cargo/rustc | port, then extend (section 5) |
+
+**HIR** (`Compiler/Ir/Hir/Hir.h`) is a typed tree: patterns, `match`, interface
+calls, and scheduled destruction (drop flags, partial-drop cleanup on early
+exit). **LIR** (`Compiler/Ir/Lir/Lir.h`) is language-neutral SSA: `Const`,
+`Alloca`, `Load`/`Store`, checked arithmetic, `Call`/`CallIndirect`, `Phi`,
+`FieldPtr`/`IndexPtr`, atomics, thread-locals.
+
+Jux lowers into HIR, because its destruction machinery is exactly what
+Rust-style automatic freeing needs (section 6).
+
+### What Rux does not give us
+
+- **Foreign object input.** Rux's `Linker` takes only `RcuFile` objects; foreign
+  libraries are reached as shared-library imports by name (`#Link`). It reads no
+  COFF/ELF/Mach-O objects and no `.lib`/`.a` archives.
+- **Capturing closures.** Rux function literals capture nothing.
+- **Classes, inheritance, virtual dispatch.** Rux interface values (data pointer
+  + method table) are the base to build on.
+- **Reference-counted sharing.** Rux uses explicit owners and allocator
+  handles; Jux's shared class instances need RC on top.
+- **Unwinding.** Rux errors are values (`T ! E`, `throw`). Jux `try`/`catch`
+  lowers onto that; no unwind tables are needed.
+
+## 3. Integration choice
+
+| Option | Verdict |
+|---|---|
+| **Port Rux's middle and back end to Rust crates** | **Chosen candidate.** One language, one build, we own and trim it. Keep Rux's MIT notice in `NOTICE`. |
+| Call Rux's C++ through FFI | Rejected: needs Clang 23 / C++26, no stable internal API. |
+| Emit Rux source and run `rux` | Rejected: swaps one external toolchain for a pre-1.0 one. |
+
+Proposed crates:
+
+```text
+juxc-hir        HIR types + Jux AST -> HIR lowering
+juxc-lir        LIR types, HIR -> LIR, verifier
+juxc-opt        HIR/LIR passes
+juxc-codegen    x86-64 first, AArch64 later; emits object model
+juxc-object     object model (RCU-compatible) + readers for COFF/ELF/Mach-O/archives
+juxc-link       link graph, PE/ELF/Mach-O writers
+juxc-rt         runtime written in Jux/LIR: allocator, RC, startup
+```
+
+`juxc-backend-rust` stays the default until the native back end passes the
+test suite, selected by `--backend native`.
+
+## 4. Lowering Jux features Rux lacks
+
+- **Closures:** environment struct (captured values, owned) + code pointer; a
+  closure value is two words. Non-capturing lambdas stay one code pointer.
+- **Classes:** object header + vtable pointer; single inheritance lays fields out
+  prefix-compatible; interfaces use Rux-style (data, table) pairs.
+- **Exceptions:** functions that may throw return an outcome; `try`/`catch` is a
+  branch on it. C++ exceptions are caught in generated shims (section 5).
+- **Generics:** monomorphized by default; in size mode, types with the same
+  layout share one instance (section 7).
+- **Safety:** without rustc behind us, `juxc-tycheck` is the only checker. Any
+  hole in it becomes a runtime bug, so the checker is tested as the last line.
+
+## 5. Linking anything
+
+```text
+              +-- .jux  -> juxc-codegen -----------------+
+              +-- .rux / Rux libs (RCU objects) ---------+
+ juxc-link <--+-- .c/.cpp -> clang -> COFF/ELF/Mach-O ---+--> .exe / .dll / .so / .dylib / .lib / .a
+              +-- .rs / crates -> one shim staticlib ----+
+              +-- any .obj/.o/.lib/.a/.dll/.so/.dylib ---+
+```
+
+`juxc-link` must read COFF and ELF and Mach-O objects, MSVC and GNU archives
+(including short-form import libraries), and handle what C++ puts in them:
+COMDAT folding, static initializers (`.CRT$XC*`, `.init_array`), TLS, SEH
+unwind data. Until it does, `linker = "lld"` in `jux.toml` falls back to a
+system linker; pure-Jux projects never need it.
+
+| Source | How Jux calls it | Tool needed at build time |
+|---|---|---|
+| C | libclang reads headers into Jux stubs (new `juxc-bindgen` ingest); C ABI calls | none after stubs exist |
+| C++ `extern "C"`, non-template classes | libclang gives mangled names, record and vtable layouts; direct calls with MSVC ABI on Windows, Itanium elsewhere | none |
+| C++ templates, inline-only code | generated C++ shim instantiates what Jux uses, compiled and linked | clang, only then |
+| C++ exceptions | caught in the shim, returned as Jux exceptions; never unwind through Jux frames | as above |
+| Rust crates | `juxc-bindgen` (rustdoc JSON) generates **one** shim crate of `extern "C"` wrappers plus the generic instances used, built as a staticlib; Rust values become handles that carry their drop function | cargo, only then |
+| Rux libraries | RCU objects read directly, shared type set, matching ABI; non-generic items first | none |
+| Jux exported | `.lib`/`.dll`/`.so` + generated `.h` for C/C++, and a Rust wrapper crate | none |
+
+Limits:
+
+- Rust has no stable ABI: Rust is reached only through C-ABI wrappers. Rust's
+  std and crates.io stay reachable this way, as an option, not the foundation.
+- One shim crate per program: two Rust staticlibs each carry Rust's std and
+  collide.
+- C++ templates and Rux generics need their source (clang, Rux front end).
+- Mixed-language debug info (PDB/DWARF) comes last.
+
+## 6. Memory: Rust-style automatic freeing, C pointers
+
+The programmer never frees memory, and there is no garbage collector. As in
+Rust, the compiler decides at compile time where every value dies and inserts
+the free there. This is today's Jux model (classes as `Rc<RefCell<..>>`,
+`weak`, deterministic `drop { }`, borrow checking; see
+`JUX-POINTERS-REFERENCES-GUIDE.md`), now emitted directly instead of through
+rustc.
+
+**Ownership frees everything, at known points:**
+
+1. **Owned values** (structs, records, arrays, strings, collections, closure
+   environments) are freed when their owner goes out of scope, is overwritten,
+   or is moved into something that later dies. Like Rust's `Box`/`Vec`/`String`.
+   Zero runtime cost beyond the free itself.
+2. **Shared class instances** are reference-counted, like Rust's `Rc`: freed
+   when the last reference goes, `drop { }` runs right then. Non-atomic unless
+   the value crosses threads (then like `Arc`).
+3. **Cycles** are broken with `weak`, as in Rust. No cycle collector.
+4. **Escape analysis** keeps the stack safe: a local whose address outlives its
+   function is placed in an owned heap box instead, freed when that box dies.
+
+**Pointers are C pointers:** `T*`, `void*`, `p + n`, `p[i]`, `p - q`,
+pointer/integer casts, function pointers, `sizeof`, `offsetof`. 8 bytes, C
+layout, passed to foreign code unchanged. As in Rust, a raw pointer **borrows**
+and never owns: it does not keep its target alive and is never freed through.
+
+**Allocation without freeing:** `new int[n]` returns an owned buffer (like
+`Vec<int>`), freed when its owner dies; `int* p = buf;` borrows from it inside
+`unsafe`. No `delete`, no `free`.
+
+**Foreign boundary:** memory allocated by C/C++/Rust stays theirs. `adopt(p,
+free)` wraps it in an owned Jux value so it is freed automatically like any
+other. A pointer handed to foreign code is valid while its owner lives; the
+checker warns when an owner dies while a pointer derived from it is still
+used in the same function.
+
+**Not covered (same as Rust `unsafe`):** a raw pointer used after its owner
+died, out-of-bounds access, a cycle without `weak` (leaks, never crashes).
+Debug builds may add checked pointers that carry their range and owner.
+
+## 7. Tiny and lean
+
+Binary size and memory are first-class requirements, checked in CI.
+
+**Binary size**
+
+- **No libc, no CRT.** Startup and system calls go straight to the OS
+  (kernel32/ntdll on Windows, syscalls on Linux/FreeBSD, libSystem on macOS),
+  as Rux does.
+- **No collector, ever.** Freeing is compiled in, as in Rust.
+- **Pay for what you use.** The runtime is ordinary code subject to dead-code
+  elimination: no threads means non-atomic counts and no thread runtime; no
+  formatting means no formatter.
+- **Link-time pruning.** Unreachable functions and data dropped (Rux's
+  `RcuGarbageCollection`), extended to foreign sections, COMDAT folding and
+  identical-code folding.
+- **No unwind tables.** Exceptions are return values.
+- **Generic sharing in size mode.** Instances whose type arguments share a
+  layout share code.
+- **Opt-in heavy interop.** Rust crates bring Rust's std; C++ templates bring
+  their instantiations. Reported in the build summary so the cost is visible.
+
+**Memory use**
+
+- **8-byte object header** on shared class instances only: 32-bit count +
+  32-bit type/flags (today's `Rc<RefCell>` costs 16 bytes of counts plus an
+  8-byte borrow flag). Owned values have no header.
+- **Count elision.** The borrow checker already knows moves and borrows: a move
+  costs no increment/decrement, a borrowed parameter costs nothing.
+- **Value types stay inline** on the stack or in their container.
+- **Small allocator on OS pages** (`VirtualAlloc`/`mmap`), size classes, empty
+  pages returned to the OS.
+- **Memory returns immediately:** every free happens where the value dies, so
+  peak memory is the live data, with no garbage waiting for a collection.
+
+**Targets** (ours, to measure against, not Rux claims):
+
+| Program | Size (Windows x86-64, release) | Peak memory |
+|---|---|---|
+| hello world | <= 8 KB | <= 1 MB working set |
+| hello world, today via rustc | to be measured | to be measured |
+
+## 8. Phases
+
+1. **Hello world, Windows x86-64:** LIR, x86-64 codegen, COFF/PE writer, minimal
+   `juxc-rt` startup. Behind `--backend native`.
+2. **Core language:** HIR lowering of structs, enums, `match`, generics, classes
+   and virtual calls; ownership drops; RC with count elision.
+3. **Runtime and std:** allocator, strings, collections, I/O, all in Jux.
+4. **Closures, exceptions, pointers:** environments, outcome lowering, owned
+   buffers and `adopt`, escape analysis.
+5. **Foreign input:** COFF + `.lib` reader first (C, Rust staticlibs, C++
+   `extern "C"` on Windows), then C++ classes via libclang, then template shims.
+6. **More targets:** AArch64, ELF, Mach-O.
+
+## 9. Open decisions
+
+1. Port Rux's code into Rust crates (section 3): confirm.
+2. Jux std moves off Rust's std onto `juxc-rt` + a Jux std; Rust std stays
+   reachable through the shim. Supersedes the "Rust std is Jux std" rule once
+   confirmed.
+3. clang and cargo as optional build-time tools, needed only for C++ templates
+   and Rust crates.
+4. Size and memory targets in section 7.
