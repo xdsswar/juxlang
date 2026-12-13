@@ -167,9 +167,40 @@ pointer/integer casts, function pointers, `sizeof`, `offsetof`. 8 bytes, C
 layout, passed to foreign code unchanged. As in Rust, a raw pointer **borrows**
 and never owns: it does not keep its target alive and is never freed through.
 
+**Pointer and reference syntax (decided).** Keywords are the main form; the C
+symbols stay accepted.
+
+```java
+int n = 10;
+pointer<int> p = pointer(n);     // address of n            also: int* p = &n;
+p.value = 20;                    // write through           also: *p = 20;
+int x = p.value;                 // read through            also: x = *p;
+
+pointer<int> buf = new int[64];  // owned buffer, freed automatically
+buf[3] = 7;                      // indexing
+pointer<int> q = buf + 4;        // arithmetic
+long gap = q - buf;              // difference
+pointer<void> raw = buf;         // void*
+long addr = raw.address;         // pointer -> integer
+pointer<Point> pt = pointer<Point>(addr);   // integer -> pointer
+pointer<int(int)> fn = square;   // function pointer
+
+void bump(ref int n) { n += 5; } // ref: an alias, always valid, never null
+```
+
+- `pointer<T>` is the type spelling (`pointer<void>`, `pointer<pointer<char>>`);
+  `T*` is accepted as the same type.
+- `ref` keeps its current meaning, an alias. Natively a `ref` parameter is a
+  plain pointer underneath and a `ref` local is a compile-time borrow: no heap
+  cell, unlike today's `Rc<RefCell>` lowering.
+- **`unsafe` stays in the language but is not required** for any pointer
+  operation. Pointers work anywhere, as in C. A wrong operation (null, dangling,
+  out of bounds) crashes the program; `unsafe` is an optional marker of intent.
+- Neither keyword frees anything; ownership does.
+
 **Allocation without freeing:** `new int[n]` returns an owned buffer (like
-`Vec<int>`), freed when its owner dies; `int* p = buf;` borrows from it inside
-`unsafe`. No `delete`, no `free`.
+`Vec<int>`), freed when its owner dies; `pointer<int> p = buf;` borrows from it.
+No `delete`, no `free`.
 
 **Foreign boundary:** memory allocated by C/C++/Rust stays theirs. `adopt(p,
 free)` wraps it in an owned Jux value so it is freed automatically like any
@@ -177,8 +208,8 @@ other. A pointer handed to foreign code is valid while its owner lives; the
 checker warns when an owner dies while a pointer derived from it is still
 used in the same function.
 
-**Not covered (same as Rust `unsafe`):** a raw pointer used after its owner
-died, out-of-bounds access, a cycle without `weak` (leaks, never crashes).
+**Not covered (as in C):** a raw pointer used after its owner died,
+out-of-bounds access, a cycle without `weak` (leaks, never crashes).
 Debug builds may add checked pointers that carry their range and owner.
 
 ## 7. No runtime, very tiny, very low memory
