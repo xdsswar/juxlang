@@ -106,6 +106,38 @@ fn bounded_generic() {
     );
 }
 
+/// Type tests, casts and `switch` patterns across interface hierarchies,
+/// sibling interfaces, `any` and nullable values.
+#[test]
+fn interface_type_tests() {
+    common::expect_output(
+        "interface_type_tests",
+        "interface-type-tests",
+        &[
+            "R1 rect:1 hello rect",
+            "Q4 rect:4 hello rect",
+            "C18 cube:9 hello cube",
+            "?tri tri:3 hello tri",
+            "square",
+            "other",
+            "cube",
+            "square of area 25",
+            "plain",
+            "2",
+            "Named holding a Cube: Solid true, Scalable true",
+            "Named holding a Tri: Scalable false, Square false",
+            "any holding a Cube: Scalable true, Square true, Named true",
+            "cube:16",
+            "null any: Rect false",
+            "null Shape: Rect false, Named false",
+            "nothing to bind",
+            "rect 9",
+            "other",
+            "null",
+        ],
+    );
+}
+
 #[test]
 fn cast_test() {
     common::expect_output(

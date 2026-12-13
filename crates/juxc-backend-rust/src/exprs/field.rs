@@ -20,7 +20,30 @@ use crate::RustEmitter;
 use juxc_lex::to_rust_ident;
 
 impl RustEmitter {
+    /// `Type.x` where `Type` is a class that inherits the static field `x`
+    /// rather than declaring it, rewritten to name the declaring class:
+    /// `Sub.count` is `Base.count` (statics are inherited the Java way).
+    /// `None` for every other field expression.
+    pub(crate) fn rehome_inherited_static(&self, f: &FieldExpr) -> Option<FieldExpr> {
+        let Expr::Path(qn) = &*f.object else { return None };
+        let class_fqn = self.path_resolves_to_class_in_emit(qn)?;
+        let owner = self.inherited_static_owner(&class_fqn, &f.field.text, true)?;
+        let segments = owner
+            .split('.')
+            .map(|seg| juxc_ast::Ident { text: seg.to_string(), span: qn.span })
+            .collect();
+        Some(FieldExpr {
+            object: Box::new(Expr::Path(juxc_ast::QualifiedName { segments, span: qn.span })),
+            ..f.clone()
+        })
+    }
+
     pub(crate) fn emit_field(&mut self, f: &FieldExpr) {
+        // `Sub.count` naming the static `Base` declares is `Base.count`.
+        if let Some(rehomed) = self.rehome_inherited_static(f) {
+            self.emit_field(&rehomed);
+            return;
+        }
         // A range value's components (MISSING-DEFS §M.6.1). An exclusive
         // range and a stepped one carry public fields; Rust's inclusive range
         // reaches its bounds through accessors.
@@ -778,6 +801,7 @@ impl RustEmitter {
                         // mutates through the read-out handle's own
                         // `RefCell`, so the rvalue shape is correct there.
                         let field_is_ref = field.is_ref;
+                        let late = self.static_is_late(field.is_ref, &field.ty, field.default.is_some());
                         if self.static_field_is_thread_local(field.is_ref, &field.ty) {
                             if has_si {
                                 self.w.push_str("({ ");
@@ -795,6 +819,9 @@ impl RustEmitter {
                             // clones the value out.
                             if field_is_ref && self.emitting_ref_handle {
                                 self.w.push_str(".with(|__s| __s.clone())");
+                            } else if late {
+                                let class = crate::backend_fqn::fqn_bare(&class_fqn).to_string();
+                                self.w.push_str(&Self::late_static_read(&class, &f.field.text));
                             } else {
                                 self.w.push_str(".with(|__s| __s.borrow().clone())");
                             }
@@ -1244,8 +1271,14 @@ impl RustEmitter {
             self.w.push('_');
             self.w.push_str(&to_rust_ident(field_name));
             // A `static ref` into a `ref` slot hands out the cell (§M.13).
+            let late = field_sig
+                .as_ref()
+                .is_some_and(|(ty, init)| self.static_is_late(is_ref, ty, init.is_some()));
             if is_ref && self.emitting_ref_handle {
                 self.w.push_str(".with(|__s| __s.clone())");
+            } else if late {
+                let class = crate::backend_fqn::fqn_bare(class_name).to_string();
+                self.w.push_str(&Self::late_static_read(&class, field_name));
             } else {
                 self.w.push_str(".with(|__s| __s.borrow().clone())");
             }

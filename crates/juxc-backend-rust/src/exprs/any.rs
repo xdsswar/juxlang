@@ -63,8 +63,9 @@ enum HeldForm {
     /// Held as a class struct, wanted as the struct of a base class: the
     /// ordinary coercion from the Jux type `from`.
     Coerce { rust: String, from: Ty },
-    /// Held as a trait object for a SUPERtype: ask its runtime-type hook,
-    /// through the trait so the call names one method.
+    /// Held as a trait object for a SUPERtype: ask its runtime-type hook.
+    /// `hook` is the whole call, made on the held handle `v`, through the
+    /// trait that declares the hook so the call names one method.
     Hook { rust: String, hook: String },
 }
 
@@ -76,13 +77,6 @@ impl HeldForm {
             HeldForm::Coerce { rust, .. } | HeldForm::Hook { rust, .. } => rust,
         }
     }
-}
-
-/// The trait inside a `std::rc::Rc<dyn Trait>` spelling.
-fn dyn_trait(rust: &str) -> &str {
-    rust.strip_prefix("std::rc::Rc<dyn ")
-        .and_then(|r| r.strip_suffix('>'))
-        .unwrap_or(rust)
 }
 
 impl RustEmitter {
@@ -297,8 +291,14 @@ impl RustEmitter {
             return;
         }
         let forms = self.held_forms(&t.ty);
-        let simple = matches!(&*t.value, Expr::Path(_) | Expr::This(_));
-        if !simple {
+        // An `any?` that is null holds nothing, so it is no `T` (§7.12).
+        let nullable = self.expression_is_already_nullable(&t.value);
+        let simple = !nullable && matches!(&*t.value, Expr::Path(_) | Expr::This(_));
+        if nullable {
+            self.w.push_str("(match &(");
+            self.emit_expr(&t.value);
+            self.w.push_str(") { None => false, Some(held) => { ");
+        } else if !simple {
             self.w.push_str("({ let held = &(");
             self.emit_expr(&t.value);
             self.w.push_str("); ");
@@ -319,10 +319,8 @@ impl RustEmitter {
                     self.w.push_str(".get::<");
                     self.w.push_str(rust);
                     self.w.push_str(">().is_some_and(|v| ");
-                    self.w.push_str(dyn_trait(rust));
-                    self.w.push_str("::");
                     self.w.push_str(hook);
-                    self.w.push_str("(&*v).is_some())");
+                    self.w.push_str(".is_some())");
                 }
                 other => {
                     self.w.push_str(".is::<");
@@ -334,7 +332,7 @@ impl RustEmitter {
         if forms.is_empty() {
             self.w.push_str("false");
         }
-        self.w.push_str(if simple { ")" } else { " })" });
+        self.w.push_str(if simple { ")" } else if nullable { " } })" } else { " })" });
     }
 
     /// `v => T t` on an `any`: the held value as a `T`, or `None`.
@@ -349,8 +347,13 @@ impl RustEmitter {
         let mut plain = target.clone();
         plain.nullable = false;
         let own_value = self.rust_type_text(&plain, true);
-        let simple = matches!(value, Expr::Path(_) | Expr::This(_));
-        if !simple {
+        let nullable = self.expression_is_already_nullable(value);
+        let simple = !nullable && matches!(value, Expr::Path(_) | Expr::This(_));
+        if nullable {
+            self.w.push_str("(match &(");
+            self.emit_expr(value);
+            self.w.push_str(") { None => None, Some(held) => { ");
+        } else if !simple {
             self.w.push_str("{ let held = &(");
             self.emit_expr(value);
             self.w.push_str("); ");
@@ -391,19 +394,19 @@ impl RustEmitter {
                     self.expr_types.remove(&SYNTH_SPAN);
                     self.w.push(')');
                 }
-                HeldForm::Hook { rust, hook } => {
+                HeldForm::Hook { hook, .. } => {
                     self.w.push_str(".and_then(|v| ");
-                    self.w.push_str(dyn_trait(rust));
-                    self.w.push_str("::");
                     self.w.push_str(hook);
-                    self.w.push_str("(&*v))");
+                    self.w.push(')');
                 }
             }
             if i > 0 {
                 self.w.push(')');
             }
         }
-        if !simple {
+        if nullable {
+            self.w.push_str(" } })");
+        } else if !simple {
             self.w.push_str(" }");
         }
     }
@@ -508,7 +511,9 @@ impl RustEmitter {
                 forms.push(HeldForm::Upcast(rust));
             } else if target_is_class && self.class_is_a(&bare, &d) {
                 seen.insert(rust.clone());
-                forms.push(HeldForm::Hook { rust, hook: format!("__jux_as_{bare}") });
+                // `hook` is the call on `v`, the held handle (`hook_call`).
+                let hook = self.hook_call(&d, &bare, "&*v");
+                forms.push(HeldForm::Hook { rust, hook });
             }
         }
         forms

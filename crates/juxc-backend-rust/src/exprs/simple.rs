@@ -161,14 +161,15 @@ impl RustEmitter {
                 if self.source_is_dyn(&s) {
                     // Downcast (T IS-A S) or interface sidecast (a common
                     // subtype exists) — runtime-type hook; panics
-                    // `ClassCastException` on a miss. The hook lives on a single
-                    // trait per supertrait chain (topmost base), so the
-                    // unqualified call is unambiguous.
-                    self.w.push('(');
+                    // `ClassCastException` on a miss. The call names the trait
+                    // declaring the hook (`hook_call`).
+                    let mark = self.w.len();
                     self.emit_expr(&c.value);
-                    self.w.push_str(".__jux_as_");
-                    self.w.push_str(&t);
-                    self.w.push_str(crate::CLASS_CAST_RAISE_OPEN);
+                    let text = self.w.split_off_from(mark);
+                    let call = self.hook_call(&s, &t, &Self::hook_recv(&c.value, &text));
+                    self.w.push('(');
+                    self.w.push_str(&call);
+                    self.w.push_str(&crate::CLASS_CAST_RAISE_OPEN[2..]);
                     self.w.push_str(&t);
                     self.w.push_str(crate::CLASS_CAST_RAISE_CLOSE);
                     return;
@@ -293,14 +294,35 @@ impl RustEmitter {
         // always true — there is no `__jux_as_<Self>` hook (subtypes only), so
         // it must NOT take the dyn-hook path; the concrete branch below folds it
         // to a constant `true` via `class_is_a`.
-        let src_is_dyn = src.as_deref().is_some_and(|s| self.source_is_dyn(s))
-            && src.as_deref() != Some(target.as_str());
-        if src_is_dyn {
-            self.w.push('(');
+        // An upcast (`r => Named` where `r` is a `Rect` that implements it)
+        // is settled statically too: the hooks cover subtypes only.
+        let src_is_dyn = src.as_deref().is_some_and(|s| self.source_is_dyn(s) && !self.class_is_a(s, &target));
+        // **`null` is an instance of nothing** (JUX-LANG-V1 §7.12). A nullable
+        // value is an `Option`: `None` answers false, and `Some` answers the
+        // test of the value inside it.
+        if self.expression_is_already_nullable(&t.value) {
+            self.w.push_str("(match &(");
             self.emit_expr(&t.value);
-            self.w.push_str(".__jux_as_");
-            self.w.push_str(&target);
-            self.w.push_str("().is_some())");
+            self.w.push_str(") { Some(__jux_tt) => ");
+            if src_is_dyn {
+                let call = self.hook_call(src.as_deref().unwrap_or_default(), &target, "&**__jux_tt");
+                self.w.push_str(&call);
+                self.w.push_str(".is_some()");
+            } else {
+                let result = src.as_deref().is_some_and(|s| self.class_is_a(s, &target));
+                self.w.push_str(if result { "{ let _ = __jux_tt; true }" } else { "{ let _ = __jux_tt; false }" });
+            }
+            self.w.push_str(", None => false })");
+            return;
+        }
+        if src_is_dyn {
+            let mark = self.w.len();
+            self.emit_expr(&t.value);
+            let text = self.w.split_off_from(mark);
+            let call = self.hook_call(src.as_deref().unwrap_or_default(), &target, &Self::hook_recv(&t.value, &text));
+            self.w.push('(');
+            self.w.push_str(&call);
+            self.w.push_str(".is_some())");
         } else {
             // Concrete (or unknown) source — runtime type is statically known.
             // The block is **parenthesized** so it's an expression in every

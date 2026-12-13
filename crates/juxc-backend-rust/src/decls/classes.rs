@@ -2770,6 +2770,38 @@ impl RustEmitter {
     /// The bare name of `class_bare`'s direct `extends` parent, if any.
     /// Prefers tycheck's resolved `extends_fqn` (cross-package safe), falling
     /// back to the source `extends` clause's last segment.
+    /// The FQN of the class that declares the static method (or, with
+    /// `field`, the static field) `name` that class `class_fqn` reaches by
+    /// inheritance, when `class_fqn` does not declare it itself. `None`
+    /// when `class_fqn` declares a member of that name, or no ancestor
+    /// declares a static one. Statics are inherited in the Java way:
+    /// `Sub.count` and `Sub.bump()` name `Base`'s.
+    pub(crate) fn inherited_static_owner(&self, class_fqn: &str, name: &str, field: bool) -> Option<String> {
+        let declares = |fqn: &str| -> Option<bool> {
+            let c = self.symbols.classes.get(fqn)?;
+            if field {
+                c.fields.get(name).map(|f| f.is_static)
+            } else {
+                c.methods.get(name).map(|m| m.is_static)
+            }
+        };
+        if declares(class_fqn).is_some() {
+            return None;
+        }
+        let mut cursor = class_fqn.to_string();
+        for _ in 0..64 {
+            let parent = self.symbols.classes.get(&cursor)?.extends.as_ref()?;
+            let bare: Vec<&str> = parent.name.segments.iter().map(|s| s.text.as_str()).collect();
+            let parent_fqn = self.resolve_bare_type_fqn(&bare.join("."))?;
+            match declares(&parent_fqn) {
+                Some(true) => return Some(parent_fqn),
+                Some(false) => return None,
+                None => cursor = parent_fqn,
+            }
+        }
+        None
+    }
+
     pub(crate) fn direct_parent_bare(&self, class_bare: &str) -> Option<String> {
         let s = self.lookup_class_by_bare_or_fqn(class_bare)?;
         s.extends_fqn
@@ -3237,6 +3269,24 @@ impl RustEmitter {
         let parent_base = self
             .direct_parent_bare(b)
             .filter(|p| self.is_poly_base_class(p));
+        // The interfaces `b` implements are supertraits of its `Kind` too
+        // (see the `Kind` header), so a hook one of them, or an interface
+        // they extend, declares is inherited from there.
+        let iface_supers: Vec<String> = self
+            .lookup_class_ast_by_bare_or_fqn(b)
+            .map(|cd| {
+                cd.implements
+                    .iter()
+                    .filter_map(|t| t.name.segments.last().map(|s| s.text.clone()))
+                    .filter(|n| self.lookup_interface_by_bare_or_fqn(n).is_some_and(|(_, i)| !i.is_external))
+                    .flat_map(|n| {
+                        let mut chain = self.interface_ancestors(&n);
+                        chain.push(n);
+                        chain
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut out: Vec<String> = self
             .downcast_targets
             .iter()
@@ -3248,6 +3298,8 @@ impl RustEmitter {
                     && parent_base
                         .as_deref()
                         .map_or(true, |p| !self.target_reachable_from_base(p, t))
+                    // Skip if an interface supertrait carries it.
+                    && !iface_supers.iter().any(|i| self.iface_hook_applies(i, t))
                     // Skip a target whose own type params this base can't pin
                     // (`Pair<A, B> extends Box<A>` leaves `B` free).
                     && self.hook_target_args(b, t).is_some()
@@ -3356,20 +3408,119 @@ impl RustEmitter {
         if self.downcast_targets.is_empty() {
             return Vec::new();
         }
+        // The interfaces this one extends, directly or not. A hook a parent
+        // interface already declares is inherited through the supertrait;
+        // declaring it again here makes the call on a `dyn` value of this
+        // interface ambiguous in Rust (E0034), as on class `Kind` traits
+        // (`hook_targets_for_base`).
+        let ancestors = self.interface_ancestors(iface_bare);
         let mut out: Vec<String> = self
             .downcast_targets
             .iter()
             .filter(|t| {
-                !self.class_is_a(iface_bare, t)
-                    && self.target_reachable_from_base(iface_bare, t)
-                    // A generic target has no expressible spelling on a
-                    // (non-generic) interface trait — see `hook_target_args`.
-                    && self.hook_target_args(iface_bare, t).is_some()
+                self.iface_hook_applies(iface_bare, t)
+                    && !ancestors.iter().any(|a| self.iface_hook_applies(a, t))
             })
             .cloned()
             .collect();
         out.sort();
         out
+    }
+
+    /// The Rust call asking a value statically typed `src` (a trait object:
+    /// an interface or a polymorphic base) whether it is a `t` at run time.
+    /// `recv` is a reference to the value or to its `Rc` handle.
+    ///
+    /// The call names the trait that declares the hook. A hook is declared
+    /// once along each supertrait chain, but a class implementing two
+    /// interfaces gets it from both (`Named` and `Scalable` each declare
+    /// `__jux_as_Square`), and a method call through the object is then
+    /// ambiguous in Rust (E0034). Either declaration answers the same:
+    /// every implementing class overrides the hook in each impl. A generic
+    /// owner keeps the method call, since its arguments are not spelled
+    /// here.
+    pub(crate) fn hook_call(&self, src: &str, t: &str, recv: &str) -> String {
+        match self.hook_owner(src, t) {
+            Some(owner) => format!("{owner}::__jux_as_{t}({recv})"),
+            None => format!("({recv}).__jux_as_{t}()"),
+        }
+    }
+
+    /// The reference [`Self::hook_call`] takes for the value `expr`, whose
+    /// Rust text is `text`: `this` is `self` (already a reference) or the
+    /// constructor's owned `__self`; anything else is an `Rc` handle or a
+    /// reference to one.
+    pub(crate) fn hook_recv(expr: &juxc_ast::Expr, text: &str) -> String {
+        match expr {
+            juxc_ast::Expr::This(_) if text == "self" => "self".to_string(),
+            juxc_ast::Expr::This(_) => format!("&{text}"),
+            _ => format!("&*({text})"),
+        }
+    }
+
+    /// The path of the trait declaring the `__jux_as_<t>` hook reachable
+    /// from a value typed `src`, or `None` when the owner is generic or no
+    /// owner is found.
+    fn hook_owner(&self, src: &str, t: &str) -> Option<String> {
+        let iface_owner = |this: &Self, iface: &str| -> Option<String> {
+            let mut chain = vec![iface.to_string()];
+            chain.extend(this.interface_ancestors(iface));
+            chain.into_iter().find(|i| this.interface_hook_targets(i).iter().any(|x| x == t))
+        };
+        let spell = |this: &Self, bare: &str, kind: bool| -> String {
+            let prefix = this.cross_package_prefix(bare);
+            let suffix = if kind { "Kind" } else { "" };
+            format!("{prefix}{}{suffix}", to_rust_ident(bare))
+        };
+        if self.lookup_interface_by_bare_or_fqn(src).is_some() {
+            let owner = iface_owner(self, src)?;
+            let (_, decl) = self.lookup_interface_by_bare_or_fqn(&owner)?;
+            return decl.generic_params.is_empty().then(|| spell(self, &owner, false));
+        }
+        let mut cursor = Some(src.to_string());
+        for _ in 0..64 {
+            let Some(class) = cursor.take() else { break };
+            let cd = self.lookup_class_ast_by_bare_or_fqn(&class)?;
+            if self.is_poly_base_class(&class) && self.hook_targets_for_base(&class).iter().any(|x| x == t) {
+                return cd.generic_params.is_empty().then(|| spell(self, &class, true));
+            }
+            for i in &cd.implements {
+                let Some(seg) = i.name.segments.last() else { continue };
+                if let Some(owner) = iface_owner(self, &seg.text) {
+                    let (_, decl) = self.lookup_interface_by_bare_or_fqn(&owner)?;
+                    return decl.generic_params.is_empty().then(|| spell(self, &owner, false));
+                }
+            }
+            cursor = self.direct_parent_bare(&class);
+        }
+        None
+    }
+
+    /// Whether interface `iface` can carry a `__jux_as_<t>` hook at all.
+    fn iface_hook_applies(&self, iface: &str, t: &str) -> bool {
+        !self.class_is_a(iface, t)
+            && self.target_reachable_from_base(iface, t)
+            // A generic target has no expressible spelling on a
+            // (non-generic) interface trait — see `hook_target_args`.
+            && self.hook_target_args(iface, t).is_some()
+    }
+
+    /// Every interface `iface` extends, directly or through its parents.
+    pub(crate) fn interface_ancestors(&self, iface: &str) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        let mut stack = vec![iface.to_string()];
+        while let Some(name) = stack.pop() {
+            let Some((_, decl)) = self.lookup_interface_by_bare_or_fqn(&name) else { continue };
+            for parent in &decl.extends {
+                if let Some(seg) = parent.name.segments.last() {
+                    if seg.text != iface && !seen.contains(&seg.text) {
+                        seen.push(seg.text.clone());
+                        stack.push(seg.text.clone());
+                    }
+                }
+            }
+        }
+        seen
     }
 
     /// Emit the `__jux_as_<t>(&self) -> Option<…> { None }` hook signature
@@ -5888,6 +6039,35 @@ impl RustEmitter {
     /// payload ([`Self::static_type_needs_thread_local`]) or a `ref` static
     /// (§M.13), whose slot IS the shared `Rc<RefCell<T>>` cell. Every read,
     /// write and initializer of a static asks this, so all of them agree.
+    /// Whether a static slot starts **empty**: a non-nullable class or
+    /// interface reference with no initializer. Its type has no default
+    /// value, so the slot (a thread_local, like every class-typed static)
+    /// holds an `Option` that a write fills; reading it before any write
+    /// throws `NullPointerException`, as reading a field before it is
+    /// assigned does (SEMANTICS §S.4.4).
+    pub(crate) fn static_is_late(&self, is_ref: bool, ty: &juxc_ast::TypeRef, has_default: bool) -> bool {
+        if is_ref || has_default || ty.nullable || ty.array_shape.is_some() || ty.ptr_depth > 0 {
+            return false;
+        }
+        if ty.fn_shape.is_some() || ty.fn_pointer_shape().is_some() {
+            return false;
+        }
+        if !self.static_type_needs_thread_local(ty) {
+            return false;
+        }
+        let Some(bare) = ty.name.segments.last().map(|s| s.text.as_str()) else { return false };
+        self.lookup_class_by_bare_or_fqn(bare).is_some_and(|c| !c.is_external)
+            || self.lookup_interface_by_bare_or_fqn(bare).is_some_and(|(_, i)| !i.is_external)
+    }
+
+    /// The text a read of an empty static ([`Self::static_is_late`]) ends
+    /// with: the value, or `NullPointerException` while it has none.
+    pub(crate) fn late_static_read(class: &str, field: &str) -> String {
+        format!(
+            ".with(|__s| __s.borrow().clone()).unwrap_or_else(|| std::panic::panic_any(crate::jux::std::exceptions::NullPointerException::new(String::from(\"static field {class}.{field} read before it was assigned\"))))"
+        )
+    }
+
     pub(crate) fn static_field_is_thread_local(&self, is_ref: bool, ty: &juxc_ast::TypeRef) -> bool {
         is_ref || self.static_type_needs_thread_local(ty)
     }
@@ -5944,8 +6124,18 @@ impl RustEmitter {
             self.w.push_str(class_name);
             self.w.push('_');
             self.w.push_str(&to_rust_ident(&field.name.text));
+            let ty = juxc_tycheck::resolved_field_type(field);
+            if self.static_is_late(field.is_ref, &ty, field.default.is_some()) {
+                self.w.push_str(": std::cell::RefCell<Option<");
+                self.emit_field_type_as_rust(&ty);
+                self.w.push_str(">> = const { std::cell::RefCell::new(None) };\n");
+                self.w.indent_dec();
+                self.w.emit_indent();
+                self.w.push_str("}\n");
+                return;
+            }
             self.w.push_str(": std::cell::RefCell<");
-            self.emit_field_type_as_rust(&juxc_tycheck::resolved_field_type(field));
+            self.emit_field_type_as_rust(&ty);
             self.w.push_str("> = std::cell::RefCell::new(");
             if let Some(init) = &field.default {
                 self.emit_expr(init);

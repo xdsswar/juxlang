@@ -1,0 +1,2 @@
+Exception in thread "main" jux.std.exceptions.NullPointerException: static field Never.p read before it was assigned
+    at statics_inherited.jux:74:5

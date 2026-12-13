@@ -6571,6 +6571,60 @@ a THIRD crate's trait is not either (the program may not depend on it).
 closed. GAPS.md gap 47 is closed.
 
 ---
+## E153. Statics through a subclass, statics that start empty, and type tests on null and across interface hierarchies
+
+**Conflict.** The native backend's parity work found the default build
+disagreeing with the spec, or failing to compile, in five places:
+
+1. `Sub.count`, a static field `Sub` inherits from `Base`, was `E0412`;
+   `Sub.bump()`, an inherited static method, passed the checker and lowered
+   to Rust that does not compile. Java reaches both through the subclass.
+2. `static Point origin;` (a non-nullable class or interface reference with
+   no initializer) lowered to `Point::default()`, which does not exist, even
+   when a `static { }` block assigns it. The spec (§S.4.1, §S.4.5) says how
+   instance fields must be assigned but nothing about such a static.
+3. `x => T` on a nullable value did not compile, and where the value's type
+   was concrete it answered `true` for `null`. §7.12 reads `=>` as "is an
+   instance of", and `null` is an instance of nothing.
+4. A default method of `Shape extends Named` calling `name()` by bare name
+   did not compile; `this.name()` did.
+5. Type tests across interface hierarchies did not compile: a class
+   implementing two interfaces (`Shape`, `Scalable`), or an interface and its
+   parent, got the same runtime-type hook from both, which Rust calls
+   ambiguous.
+
+**Resolution.**
+
+1. **Statics are inherited.** `Sub.x` and `Sub.m()` name the nearest
+   ancestor's static `x` / `m` when `Sub` declares no member of that name;
+   visibility is checked against the declaring class. A nearer instance
+   member of the same name hides it, as before.
+2. **A non-nullable class- or interface-typed static with no initializer
+   starts empty.** A `static { }` block or any later write assigns it.
+   Reading it before then throws `NullPointerException` with the message
+   `static field <Class>.<field> read before it was assigned`, the static
+   counterpart of §S.4.4's rule for a field read before its initializer. A
+   `final` one may be assigned in a static block.
+3. **`null => T` is `false` for every `T`**, in a bare test, a binder
+   (`if (x => T t)` binds nothing), a `switch` type pattern (only `case
+   null` or `default` matches null), and on `any?`.
+4. **A bare call inside an interface** names an instance method of that
+   interface or of any interface it extends. Static interface methods are
+   not inherited, so only the interface's own count.
+5. A runtime-type hook is declared once along each supertrait chain, and a
+   call to it names the trait that declares it. No program-visible change
+   beyond these programs now compiling.
+
+**Tests.** `examples/interface_type_tests.jux` (default build: `switch`,
+casts, `any`, nullable values, sibling interfaces);
+`examples/native/iface_hierarchy.jux` and
+`examples/native/statics_inherited.jux`, native parity against the default
+build, the second ending in the `NullPointerException`.
+
+**Spec status:** JUX-SEMANTICS-ADDENDUM §S.4.1 and JUX-LANG-V1 §7.12 are
+amended by points 1 to 4.
+
+---
 When you edit any addendum that touches one of the items above,
 either:
 

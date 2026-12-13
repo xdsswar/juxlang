@@ -1,0 +1,18 @@
+rect: Shape true, Scalable true, Rect true, Square false
+rect scores 11
+rect: Shape true, Scalable true, Rect true, Square true
+rect scores 41
+cube: Shape true, Scalable true, Rect true, Square true
+cube scores 95
+label: Shape false, Scalable false, Rect false, Square false
+Rect holding a Cube: Square true, Named true, Scalable true
+  this is a Cube
+  this is a Square of area 16
+  this is a plain Rect
+Scalable holding a Square: Shape true, Cube false
+rect scores 361
+null Named: Named false, Rect false
+null Rect: Rect false, Shape false
+  nothing to bind
+Rect? holding a Square: Square true, Shape true
+  bound a Square of area 1

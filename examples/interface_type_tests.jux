@@ -1,0 +1,105 @@
+// Type tests, casts and `switch` patterns across interface hierarchies:
+// interfaces extending others, a class implementing sibling interfaces
+// through a parent, `any`, and nullable values (null is an instance of
+// nothing, JUX-LANG-V1 §7.12).
+
+interface Named {
+    String name();
+    default String hello() { return "hello " + name(); }
+}
+
+interface Shape extends Named {
+    int area();
+    default String describe() { return name() + ":" + area(); }
+}
+
+interface Scalable { void scale(int k); }
+
+interface Solid extends Shape, Scalable {
+    default int volume() { return area() * 2; }
+}
+
+class Rect implements Shape, Scalable {
+    protected int w;
+    Rect(int w) { this.w = w; }
+    public String name() { return "rect"; }
+    public int area() { return w * w; }
+    public void scale(int k) { w = w * k; }
+
+    String selfKind() {
+        if (this => Cube) { return "cube"; }
+        if (this => Square s) { return "square of area " + s.area(); }
+        return "plain";
+    }
+}
+
+class Square extends Rect { Square(int w) { super(w); } }
+
+class Cube extends Square implements Solid {
+    Cube(int w) { super(w); }
+    @Override public String name() { return "cube"; }
+}
+
+class Tri implements Shape {
+    public String name() { return "tri"; }
+    public int area() { return 3; }
+}
+
+String byShape(Shape s) {
+    return switch (s) {
+        case Cube c -> "C" + c.volume();
+        case Square q -> "Q" + q.area();
+        case Rect r -> "R" + r.area();
+        default -> "?" + s.name();
+    };
+}
+
+String byScalable(Scalable s) {
+    return switch (s) {
+        case Square q -> "square";
+        default -> "other";
+    };
+}
+
+String byNullable(Named? n) {
+    return switch (n) {
+        case Rect r -> "rect " + r.area();
+        case null -> "null";
+        default -> "other";
+    };
+}
+
+void main() {
+    Shape[] all = {new Rect(1), new Square(2), new Cube(3), new Tri()};
+    for (Shape s : all) {
+        print(byShape(s) + " " + s.describe() + " " + s.hello());
+    }
+
+    Scalable sc = new Cube(2);
+    print(byScalable(sc));
+    print(byScalable(new Rect(1)));
+    Rect rc = (Rect) sc;
+    print(rc.selfKind());
+    print(new Square(5).selfKind());
+    print(new Rect(5).selfKind());
+
+    Named n = new Cube(1);
+    Solid so = (Solid) n;
+    print(so.volume());
+    print($"Named holding a Cube: Solid ${n => Solid}, Scalable ${n => Scalable}");
+    Named t = new Tri();
+    print($"Named holding a Tri: Scalable ${t => Scalable}, Square ${t => Square}");
+
+    any a = new Cube(4);
+    print($"any holding a Cube: Scalable ${a => Scalable}, Square ${a => Square}, Named ${a => Named}");
+    if (a => Solid sd) { print(sd.describe()); }
+    any? nothing = null;
+    print($"null any: Rect ${nothing => Rect}");
+
+    Shape? maybe = null;
+    print($"null Shape: Rect ${maybe => Rect}, Named ${maybe => Named}");
+    if (maybe => Rect r) { print("bound a null"); } else { print("nothing to bind"); }
+    print(byNullable(new Square(3)));
+    print(byNullable(new Tri()));
+    print(byNullable(null));
+}

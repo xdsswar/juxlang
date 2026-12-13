@@ -43,6 +43,11 @@ pub(super) struct Static<'s> {
     pub folded: bool,
     /// Where the declaration starts, for textual order with `static` blocks.
     pub at: u32,
+    /// A non-nullable class or interface reference with no initializer: it
+    /// is null until the program assigns it, and reading it before then
+    /// throws `NullPointerException` (SEMANTICS §S.4.4), as in the default
+    /// build.
+    pub late: bool,
 }
 
 /// The initializer function of a class, and its guard byte.
@@ -74,7 +79,8 @@ impl<'s> Lowerer<'s> {
                     t => t.lir().size(),
                 };
                 let global = self.module.add_global(vec![0; size.div_ceil(8).max(1) as usize * 8]);
-                let s = Static { name: f.name.text.clone(), ty, global, init: f.default.as_ref(), folded: false, at: f.span.start };
+                let late = f.default.is_none() && !t.nullable && matches!(ty, JTy::Obj(_) | JTy::Iface(_));
+                let s = Static { name: f.name.text.clone(), ty, global, init: f.default.as_ref(), folded: false, at: f.span.start, late };
                 self.classes[id as usize].statics.push(s);
             }
         }
@@ -186,6 +192,37 @@ impl FnCx<'_, '_> {
         }
         let &id = self.lw.class_ids.get(seg.text.as_str())?;
         self.lw.find_static(id, field)
+    }
+
+    /// The static a read of `e` reads, when `e` names one that may still be
+    /// unassigned ([`Static::late`]).
+    pub(super) fn late_static_read(&self, e: &Expr) -> Option<(u16, usize)> {
+        let s = match e {
+            Expr::Path(p) if p.segments.len() == 1 => self.static_by_name(&p.segments[0].text)?,
+            Expr::Field(f) => self.static_of(&f.object, &f.field.text)?,
+            _ => return None,
+        };
+        self.lw.classes[s.0 as usize].statics[s.1].late.then_some(s)
+    }
+
+    /// Stop with the default build's report when the value `v` read from
+    /// the static `s` is still null.
+    pub(super) fn check_late_static(&mut self, (c, i): (u16, usize), v: juxc_lir::Reg) {
+        let class = self.lw.classes[c as usize].name.clone();
+        let field = self.lw.classes[c as usize].statics[i].name.clone();
+        let zero = self.b.konst(0);
+        let null = self.b.cmp(CmpOp::Eq, v, zero);
+        let (fail, ok) = (self.b.new_block(), self.b.new_block());
+        self.b.terminate(Term::Branch { cond: null, then: fail, other: ok });
+        self.b.switch_to(fail);
+        let what = format!(
+            "Exception in thread \"main\" jux.std.exceptions.NullPointerException: static field {class}.{field} read before it was assigned"
+        );
+        let m = self.panic_msg(&what);
+        let s = self.b.data_addr(m);
+        self.b.call(Callee::Func(juxc_sys::DIE.into()), vec![s], None);
+        self.b.terminate(Term::Unreachable);
+        self.b.switch_to(ok);
     }
 
     pub(super) fn static_ty(&self, (c, i): (u16, usize)) -> JTy {

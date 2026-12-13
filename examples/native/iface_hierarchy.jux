@@ -1,0 +1,131 @@
+// Interface hierarchies: a sub-interface's default method calling its
+// parent's method by bare name, type tests across interfaces that extend
+// others and across sibling interfaces, and `null`, which is an instance of
+// nothing (JUX-LANG-V1 §7.12).
+
+interface Named {
+    String name();
+
+    default int weight() {
+        return 1;
+    }
+}
+
+interface Shape extends Named {
+    int area();
+
+    // `weight()` and `name()` are Named's, called by bare name.
+    default int score() {
+        return area() * 10 + weight();
+    }
+
+    default void describe() {
+        print($"${name()} scores ${score()}");
+    }
+}
+
+interface Scalable {
+    void scale(int k);
+}
+
+class Rect implements Shape, Scalable {
+    int w;
+
+    Rect(int w) {
+        this.w = w;
+    }
+
+    public String name() {
+        return "rect";
+    }
+
+    public int area() {
+        return w * w;
+    }
+
+    public void scale(int k) {
+        w = w * k;
+    }
+
+    // `this` tested against its own subclasses.
+    void kind() {
+        if (this => Cube) {
+            print("  this is a Cube");
+        } else if (this => Square s) {
+            print($"  this is a Square of area ${s.area()}");
+        } else {
+            print("  this is a plain Rect");
+        }
+    }
+}
+
+// Inherits every interface method without redeclaring one.
+class Square extends Rect {
+    Square(int w) {
+        super(w);
+    }
+}
+
+class Cube extends Square {
+    Cube(int w) {
+        super(w);
+    }
+
+    @Override
+    public String name() {
+        return "cube";
+    }
+
+    @Override
+    public int weight() {
+        return 5;
+    }
+}
+
+class Label implements Named {
+    public String name() {
+        return "label";
+    }
+}
+
+void check(Named n) {
+    print($"${n.name()}: Shape ${n => Shape}, Scalable ${n => Scalable}, Rect ${n => Rect}, Square ${n => Square}");
+    if (n => Shape s) {
+        s.describe();
+    }
+}
+
+void main() {
+    check(new Rect(1));
+    check(new Square(2));
+    check(new Cube(3));
+    check(new Label());
+
+    Rect r = new Cube(2);
+    print($"Rect holding a Cube: Square ${r => Square}, Named ${r => Named}, Scalable ${r => Scalable}");
+    r.kind();
+    new Square(4).kind();
+    new Rect(4).kind();
+
+    Scalable sc = new Square(3);
+    sc.scale(2);
+    print($"Scalable holding a Square: Shape ${sc => Shape}, Cube ${sc => Cube}");
+    if (sc => Shape sh) {
+        sh.describe();
+    }
+
+    Named? none = null;
+    print($"null Named: Named ${none => Named}, Rect ${none => Rect}");
+    Rect? nr = null;
+    print($"null Rect: Rect ${nr => Rect}, Shape ${nr => Shape}");
+    if (nr => Shape s) {
+        print("  bound a null");
+    } else {
+        print("  nothing to bind");
+    }
+    Rect? some = new Square(1);
+    print($"Rect? holding a Square: Square ${some => Square}, Shape ${some => Shape}");
+    if (some => Square q) {
+        print($"  bound a Square of area ${q.area()}");
+    }
+}

@@ -2415,11 +2415,22 @@ impl RustEmitter {
                 } else if self.enclosing_enum_methods.get(name.as_str()) == Some(&false) {
                     on_self = true;
                 }
-                if let Some(iface_name) = &self.enclosing_interface {
-                    if let Some((_, iface)) = self.lookup_interface_by_bare_or_fqn(iface_name) {
+                // Inside an interface, a bare call names an instance method of
+                // that interface or of one it extends (`name()` in a default
+                // method of `Greeter extends Named`). Static interface methods
+                // are not inherited, so only the interface's own count.
+                if let Some(iface_name) = self.enclosing_interface.clone() {
+                    let mut chain = vec![iface_name.clone()];
+                    chain.extend(self.interface_ancestors(&iface_name));
+                    for (depth, owner) in chain.iter().enumerate() {
+                        let Some((_, iface)) = self.lookup_interface_by_bare_or_fqn(owner) else { continue };
                         if let Some(m) = iface.methods.get(name.as_str()) {
                             if !m.is_static {
                                 on_self = true;
+                                break;
+                            }
+                            if depth == 0 {
+                                break;
                             }
                         }
                     }
@@ -2658,6 +2669,10 @@ impl RustEmitter {
                     self.resolve_bare_type_fqn(&name)
                         .filter(|fqn| self.symbols.records.contains_key(fqn))
                 });
+                // `Sub.bump()` where `Sub` inherits the static `bump` from
+                // `Base`: the function lives on the class that declares it.
+                let static_owner = static_owner
+                    .map(|fqn| self.inherited_static_owner(&fqn, f.field.text.as_str(), false).unwrap_or(fqn));
                 if let Some(class_fqn) = static_owner {
                     let is_static_method = self
                         .symbols

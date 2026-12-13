@@ -13,6 +13,12 @@ use juxc_lex::to_rust_ident;
 /// arm, before the arm's own parts are read out of it. One name for every such
 /// arm is enough: the binding never escapes the arm, and an arm never matches
 /// two subclasses at once.
+/// The reference a runtime type test in a `switch` arm hands to
+/// `hook_call`: the arm binds the scrutinee as `ref __jux_subject`, one
+/// reference above the scrutinee, which is itself a handle or a reference
+/// to one (a parameter), so two derefs reach the handle or the object.
+const SUBJECT_REF: &str = "&**__jux_subject";
+
 const SEALED_PATTERN_HANDLE: &str = "__jux_variant";
 
 impl RustEmitter {
@@ -183,9 +189,10 @@ impl RustEmitter {
                 (juxc_ast::Pattern::TypeBind { type_name, binder, .. }, Some(source))
                     if juxc_ast::type_pattern_bare(&type_name.text) != source =>
                 {
-                    Some((format!("__jux_subject.__jux_as_{}()", juxc_ast::type_pattern_bare(&type_name.text)), to_rust_ident(&binder.text)))
+                    let call = self.hook_call(source, juxc_ast::type_pattern_bare(&type_name.text), SUBJECT_REF);
+                    Some((call, to_rust_ident(&binder.text)))
                 }
-                (juxc_ast::Pattern::EnumVariant { span, .. }, Some(_))
+                (juxc_ast::Pattern::EnumVariant { span, .. }, Some(source))
                     if self.symbols.record_patterns.contains_key(span) =>
                 {
                     let fqn = self.symbols.record_patterns[span].clone();
@@ -193,7 +200,7 @@ impl RustEmitter {
                     let mark = self.w.len();
                     self.emit_pattern(&arm.pattern);
                     let destructure = self.w.split_off_from(mark);
-                    Some((format!("__jux_subject.__jux_as_{bare}()"), destructure))
+                    Some((self.hook_call(source, &bare, SUBJECT_REF), destructure))
                 }
                 // A positional pattern over a sealed hierarchy's SUBCLASS
                 // (`case Red(var s)`). A sealed base is `Rc<dyn …Kind>` like
@@ -202,7 +209,7 @@ impl RustEmitter {
                 // struct pattern that reaches its fields. The arm tests the
                 // runtime type, binds the handle, and reads each positional
                 // part out of it as a field.
-                (juxc_ast::Pattern::EnumVariant { args, .. }, Some(_))
+                (juxc_ast::Pattern::EnumVariant { args, .. }, Some(source))
                     if self.sealed_subclass_pattern(&arm.pattern).is_some() =>
                 {
                     let sub = self.sealed_subclass_pattern(&arm.pattern).unwrap_or_default();
@@ -210,10 +217,7 @@ impl RustEmitter {
                     sealed_class_lets = lets;
                     sealed_class_compares = compares;
                     sealed_class_pattern = true;
-                    Some((
-                        format!("__jux_subject.__jux_as_{sub}()"),
-                        SEALED_PATTERN_HANDLE.to_string(),
-                    ))
+                    Some((self.hook_call(source, &sub, SUBJECT_REF), SEALED_PATTERN_HANDLE.to_string()))
                 }
                 _ => None,
             };
@@ -223,7 +227,8 @@ impl RustEmitter {
                 (juxc_ast::Pattern::Or(alts, _), Some(source))
                     if !any_scrutinee && alts.iter().all(|alt| self.is_runtime_type_alt(alt, source)) =>
                 {
-                    self.or_runtime_type_tests(alts)
+                    let source = source.clone();
+                    self.or_runtime_type_tests(alts, &source)
                 }
                 _ => Vec::new(),
             };
@@ -238,7 +243,9 @@ impl RustEmitter {
                 && runtime_type_test.is_some()
                 && (!sealed_class_pattern || !sealed_class_compares.is_empty());
             if runtime_type_test.is_some() || !or_type_tests.is_empty() {
-                self.w.push_str("ref __jux_subject");
+                // A nullable scrutinee is an `Option`; `null` is an instance
+                // of nothing (§7.12), so a type test only sees a value.
+                self.w.push_str(if scrut_nullable.is_some() { "Some(ref __jux_subject)" } else { "ref __jux_subject" });
             } else if scrut_nullable.is_some() {
                 self.emit_nullable_scrutinee_pattern(&arm.pattern);
             } else {
@@ -756,13 +763,13 @@ impl RustEmitter {
 
     /// One runtime type test per or-pattern alternative over a trait object,
     /// in source order (see [`RuntimeTypeAlt`]).
-    fn or_runtime_type_tests(&mut self, alts: &[juxc_ast::Pattern]) -> Vec<RuntimeTypeAlt> {
+    fn or_runtime_type_tests(&mut self, alts: &[juxc_ast::Pattern], source: &str) -> Vec<RuntimeTypeAlt> {
         let outer_guards = std::mem::take(&mut self.pattern_string_guards);
         let mut tests = Vec::new();
         for alt in alts {
             match alt {
                 juxc_ast::Pattern::TypeBind { type_name, binder, .. } => tests.push(RuntimeTypeAlt {
-                    getter: format!("__jux_subject.__jux_as_{}()", juxc_ast::type_pattern_bare(&type_name.text)),
+                    getter: self.hook_call(source, juxc_ast::type_pattern_bare(&type_name.text), SUBJECT_REF),
                     destructure: to_rust_ident(&binder.text),
                     compares: String::new(),
                     refutable: false,
@@ -775,7 +782,7 @@ impl RustEmitter {
                     if let Some(sub) = self.sealed_subclass_pattern(alt) {
                         let (binds, compares) = self.sealed_subclass_pattern_parts(&sub, args);
                         tests.push(RuntimeTypeAlt {
-                            getter: format!("__jux_subject.__jux_as_{sub}()"),
+                            getter: self.hook_call(source, &sub, SUBJECT_REF),
                             destructure: SEALED_PATTERN_HANDLE.to_string(),
                             compares,
                             refutable: false,
@@ -801,7 +808,7 @@ impl RustEmitter {
                         compares.push_str(&format!("{b} == {text}"));
                     }
                     tests.push(RuntimeTypeAlt {
-                        getter: format!("__jux_subject.__jux_as_{bare}()"),
+                        getter: self.hook_call(source, &bare, SUBJECT_REF),
                         destructure,
                         compares,
                         refutable: args.iter().any(pattern_can_fail),

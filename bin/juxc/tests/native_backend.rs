@@ -4,10 +4,11 @@
 //! **Parity.** Every `examples/native/<name>.jux` is compiled natively, run,
 //! and compared with golden files recorded from the default (Rust) backend:
 //! `<name>.stdout`, `<name>.stderr` when the program writes any, and exit
-//! code 101 when it writes a `panic:`. Matching them means the native
-//! backend gives Jux's semantics, not its own. To re-record after changing
-//! an example, run it with `juxc --run` from `examples/native/` and save
-//! stdout and the program's stderr (without juxc's `juxc: built` line).
+//! code 101 when it writes a `panic:` or an uncaught exception. Matching
+//! them means the native backend gives Jux's semantics, not its own. To
+//! re-record after changing an example, run it with `juxc --run` from
+//! `examples/native/` and save stdout and the program's stderr (without
+//! juxc's `juxc: built` line).
 
 #![cfg(all(windows, target_arch = "x86_64"))]
 
@@ -47,7 +48,9 @@ fn parity(name: &str) -> PathBuf {
     let (want_out, want_err) = (golden("stdout").replace("\r\n", "\n"), golden("stderr").replace("\r\n", "\n"));
     assert_eq!(norm(&run.stdout), want_out, "{name}: stdout differs from the default backend");
     assert_eq!(norm(&run.stderr), want_err, "{name}: stderr differs from the default backend");
-    let want_code = if want_err.starts_with("panic:") { 101 } else { 0 };
+    // A panic and an uncaught exception both stop the program with 101.
+    let stopped = want_err.starts_with("panic:") || want_err.starts_with("Exception in thread");
+    let want_code = if stopped { 101 } else { 0 };
     assert_eq!(run.status.code(), Some(want_code), "{name}: exit code");
     exe
 }
@@ -173,39 +176,17 @@ fn interface_type_tests_match_the_default_backend() {
     parity("iface_tests");
 }
 
-/// Type tests the default build cannot compile or gets wrong, checked
-/// against the spec instead: `=>` across an interface hierarchy, and
-/// `null`, which is an instance of nothing (JUX-LANG-V1 §7.12).
+/// Type tests across interface hierarchies and sibling interfaces, a
+/// sub-interface calling its parent's method by bare name, and `null`,
+/// which is an instance of nothing (JUX-LANG-V1 §7.12).
 #[test]
-fn type_tests_across_interface_hierarchies() {
-    let src = "interface Named { String name(); }\n\
-               interface Shape extends Named { int area(); }\n\
-               interface Scalable { void scale(int k); }\n\
-               class Rect implements Shape, Scalable {\n\
-                   public String name() { return \"rect\"; }\n\
-                   public int area() { return 1; }\n\
-                   public void scale(int k) { }\n\
-               }\n\
-               class Square extends Rect { }\n\
-               class Label implements Named { public String name() { return \"l\"; } }\n\
-               String kind(Named n) {\n\
-                   if (n => Square) { return \"square\"; }\n\
-                   if (n => Shape) { return \"shape\"; }\n\
-                   return \"named\";\n\
-               }\n\
-               public void main() {\n\
-                   print(kind(new Square()));\n\
-                   print(kind(new Rect()));\n\
-                   print(kind(new Label()));\n\
-                   Shape s = new Square();\n\
-                   print(s => Scalable);\n\
-                   Named? none = null;\n\
-                   print(none => Named);\n\
-                   Rect? r = null;\n\
-                   print(r => Rect);\n\
-               }\n";
-    let (out, exe) = scratch("ifacetests", src);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let run = Command::new(&exe).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"), "square\nshape\nnamed\ntrue\nfalse\nfalse\n");
+fn interface_hierarchies_match_the_default_backend() {
+    parity("iface_hierarchy");
+}
+
+/// Statics reached through a subclass, class-typed statics assigned later,
+/// and the `NullPointerException` a never-assigned one throws when read.
+#[test]
+fn inherited_and_late_statics_match_the_default_backend() {
+    parity("statics_inherited");
 }

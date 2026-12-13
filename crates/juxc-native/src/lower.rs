@@ -1134,7 +1134,11 @@ impl FnCx<'_, '_> {
             }
             Expr::Path(p) if p.segments.len() == 1 => {
                 if let Some(place) = self.try_place(e)? {
-                    (self.read(place), place.ty)
+                    let v = self.read(place);
+                    if let Some(s) = self.late_static_read(e) {
+                        self.check_late_static(s, v);
+                    }
+                    (v, place.ty)
                 } else {
                     match self.lw.constant(&p.segments[0].text) {
                         Some(c) => {
@@ -1152,7 +1156,13 @@ impl FnCx<'_, '_> {
                 }
             }
             Expr::Field(_) | Expr::This(_) => match self.try_place(e)? {
-                Some(place) => (self.read(place), place.ty),
+                Some(place) => {
+                    let v = self.read(place);
+                    if let Some(s) = self.late_static_read(e) {
+                        self.check_late_static(s, v);
+                    }
+                    (v, place.ty)
+                }
                 None => return self.unsupported_expr(e),
             },
             Expr::NewObject(n) => match self.new_target(n)? {

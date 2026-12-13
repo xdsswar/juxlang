@@ -10643,6 +10643,14 @@ impl Checker<'_> {
                         return;
                     }
                 }
+                // A static field the class inherits (`Sub.count` naming
+                // `Base`'s), checked for visibility against its declarer.
+                if let Some(owner) = crate::infer::inherited_static_field_owner(self.symbols, &class_fqn, field_name) {
+                    if let Some(vis) = self.symbols.classes.get(&owner).and_then(|c| c.fields.get(field_name)).map(|f| f.visibility) {
+                        self.check_visibility(vis, &owner, field_name, "static field", f.span);
+                    }
+                    return;
+                }
                 // No such field — surface E0412 against the class, with the
                 // static fields (and constants) it has that are close.
                 let names = self.static_member_names(&class_fqn, false);

@@ -3824,6 +3824,14 @@ impl RustEmitter {
     }
 
     pub(crate) fn emit_assign(&mut self, a: &AssignStmt) {
+        // `Sub.count = v` writes the static `Base` declares.
+        if let Expr::Field(tf) = &a.target {
+            if let Some(rehomed) = self.rehome_inherited_static(tf) {
+                let a = AssignStmt { target: Expr::Field(rehomed), ..a.clone() };
+                self.emit_assign(&a);
+                return;
+            }
+        }
         // `a += b` on a type with its own `operator+` (§O.2.3): compound
         // assignment IS the binary operator followed by a plain assignment,
         // never a separately overloadable `+=`. Rust's `AddAssign` family is
@@ -4289,10 +4297,12 @@ impl RustEmitter {
                         .classes
                         .get(&class_fqn)
                         .and_then(|c| c.fields.get(tf.field.text.as_str()))
-                        .filter(|fs| fs.is_static && !fs.is_final)
+                        .filter(|fs| fs.is_static)
                         .filter(|fs| self.static_field_is_thread_local(fs.is_ref, &fs.ty))
-                        .map(|fs| fs.ty.clone());
-                    if let Some(slot_ty) = tl_field {
+                        .map(|fs| (fs.ty.clone(), self.static_is_late(fs.is_ref, &fs.ty, fs.default.is_some()), fs.is_final))
+                        .filter(|(_, late, is_final)| !is_final || *late)
+                        .map(|(ty, late, _)| (ty, late));
+                    if let Some((slot_ty, late)) = tl_field {
                         self.emit_fqn_path_in_rust(&class_fqn, qn.segments.len() > 1);
                         self.w.push('_');
                         self.w.push_str(&to_rust_ident(&tf.field.text));
@@ -4305,14 +4315,22 @@ impl RustEmitter {
                         // `Option<T>` cell — a non-null value needs the
                         // `Some(…)` lift, exactly like nullable field
                         // assigns elsewhere.
-                        let wrap = slot_ty.nullable
+                        // An empty static (`static_is_late`) holds an
+                        // `Option` too, which a write fills.
+                        let wrap = (slot_ty.nullable || late)
                             && a.op.is_none()
                             && !is_null_literal(&a.value)
                             && !self.expression_is_already_nullable(&a.value);
                         if wrap {
                             self.w.push_str("Some(");
                         }
-                        self.emit_assign_rhs(&a.value);
+                        if late && wrap {
+                            // The slot's own type, so a class value bound for
+                            // an interface slot is converted to it.
+                            self.emit_expr_coerced_to_iface(&slot_ty, &a.value);
+                        } else {
+                            self.emit_assign_rhs(&a.value);
+                        }
                         if self.wrapper_value_needs_clone(&a.value) {
                             self.w.push_str(".clone()");
                         }
@@ -4341,11 +4359,13 @@ impl RustEmitter {
                     } else {
                         self.lookup_class_by_bare_or_fqn(&class_name)
                             .and_then(|c| c.fields.get(name.as_str()))
-                            .filter(|fs| fs.is_static && !fs.is_final)
+                            .filter(|fs| fs.is_static)
                             .filter(|fs| self.static_field_is_thread_local(fs.is_ref, &fs.ty))
-                            .map(|fs| fs.ty.clone())
+                            .map(|fs| (fs.ty.clone(), self.static_is_late(fs.is_ref, &fs.ty, fs.default.is_some()), fs.is_final))
+                            .filter(|(_, late, is_final)| !is_final || *late)
+                            .map(|(ty, late, _)| (ty, late))
                     };
-                    if let Some(slot_ty) = tl {
+                    if let Some((slot_ty, late)) = tl {
                         self.w.push_str(&class_name);
                         self.w.push('_');
                         self.w.push_str(&to_rust_ident(name));
@@ -4356,14 +4376,22 @@ impl RustEmitter {
                         self.w.push_str("= ");
                         // S13: nullable slot — see the qualified-name
                         // branch above.
-                        let wrap = slot_ty.nullable
+                        // An empty static (`static_is_late`) holds an
+                        // `Option` too, which a write fills.
+                        let wrap = (slot_ty.nullable || late)
                             && a.op.is_none()
                             && !is_null_literal(&a.value)
                             && !self.expression_is_already_nullable(&a.value);
                         if wrap {
                             self.w.push_str("Some(");
                         }
-                        self.emit_assign_rhs(&a.value);
+                        if late && wrap {
+                            // The slot's own type, so a class value bound for
+                            // an interface slot is converted to it.
+                            self.emit_expr_coerced_to_iface(&slot_ty, &a.value);
+                        } else {
+                            self.emit_assign_rhs(&a.value);
+                        }
                         if self.wrapper_value_needs_clone(&a.value) {
                             self.w.push_str(".clone()");
                         }
@@ -5714,13 +5742,47 @@ impl RustEmitter {
         // is already `Animal`). That's an identity test: always matches, and no
         // `__jux_as_<Self>` hook exists (hooks are generated only for subtypes).
         // Bind the value itself; the iface coercion clones the dyn handle.
-        let dyn_downcast = src.as_deref().is_some_and(|s| self.source_is_dyn(s))
-            && src.as_deref() != Some(target.as_str());
-        if dyn_downcast {
+        let dyn_downcast = src.as_deref().is_some_and(|s| self.source_is_dyn(s) && !self.class_is_a(s, &target));
+        // **`null` is an instance of nothing** (JUX-LANG-V1 §7.12): a nullable
+        // source binds only when it holds a value, and the test is then made
+        // on that value, held in a fresh local `__jux_tt`.
+        if self.expression_is_already_nullable(&t.value) {
+            let inner = self
+                .expr_types
+                .get(&crate::exprs::expr_span_of(&t.value))
+                .cloned()
+                .or_else(|| self.receiver_ty_of(&t.value))
+                .map(crate::exprs::field::strip_nullable);
+            self.w.push_str("(match (");
             self.emit_expr(&t.value);
-            self.w.push_str(".__jux_as_");
-            self.w.push_str(&target);
-            self.w.push_str("()");
+            self.w.push_str(").clone() { Some(__jux_tt) => ");
+            if dyn_downcast {
+                let call = self.hook_call(src.as_deref().unwrap_or_default(), &target, "&*__jux_tt");
+                self.w.push_str(&call);
+            } else {
+                let local = Expr::Path(juxc_ast::QualifiedName {
+                    segments: vec![juxc_ast::Ident { text: "__jux_tt".to_string(), span: juxc_source::Span::DUMMY }],
+                    span: juxc_source::Span::DUMMY,
+                });
+                let mut scope = std::collections::HashMap::new();
+                if let Some(ty) = inner {
+                    scope.insert("__jux_tt".to_string(), ty);
+                }
+                self.local_types.push(scope);
+                self.w.push_str("Some(");
+                self.emit_expr_coerced_to_iface(&t.ty, &local);
+                self.w.push(')');
+                self.local_types.pop();
+            }
+            self.w.push_str(", None => None })");
+            return;
+        }
+        if dyn_downcast {
+            let mark = self.w.len();
+            self.emit_expr(&t.value);
+            let text = self.w.split_off_from(mark);
+            let call = self.hook_call(src.as_deref().unwrap_or_default(), &target, &Self::hook_recv(&t.value, &text));
+            self.w.push_str(&call);
         } else {
             self.w.push_str("Some(");
             self.emit_expr_coerced_to_iface(&t.ty, &t.value);

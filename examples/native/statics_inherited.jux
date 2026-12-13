@@ -1,0 +1,76 @@
+// Static members reached through a subclass, and class-typed statics that
+// start empty and are assigned by a static block or by the program. Reading
+// one that was never assigned throws NullPointerException (SEMANTICS §S.4.4).
+
+class Point {
+    int x;
+
+    Point(int x) {
+        this.x = x;
+    }
+}
+
+interface Greeter {
+    String greeting();
+}
+
+class English implements Greeter {
+    public String greeting() {
+        return "hello";
+    }
+}
+
+class Base {
+    static int count = 0;
+    static Point origin;
+
+    static {
+        origin = new Point(4);
+    }
+
+    static int bump() {
+        count = count + 1;
+        return count;
+    }
+}
+
+class Sub extends Base {
+    int read() {
+        return count;
+    }
+
+    void add(int n) {
+        count = count + n;
+        bump();
+    }
+}
+
+class Registry {
+    static Greeter greeter;
+    static final Point fixed;
+
+    static {
+        fixed = new Point(9);
+    }
+}
+
+class Never {
+    static Point p;
+}
+
+void main() {
+    print(Sub.count);
+    Sub.count = 5;
+    print(Base.count);
+    print(Sub.bump());
+    Sub s = new Sub();
+    s.add(10);
+    print(s.read());
+    print($"origin ${Sub.origin.x}, fixed ${Registry.fixed.x}");
+    Base.origin = new Point(7);
+    print(Sub.origin.x);
+    Registry.greeter = new English();
+    print(Registry.greeter.greeting());
+    print(Never.p.x);
+    print("not reached");
+}

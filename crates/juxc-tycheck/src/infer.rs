@@ -1080,6 +1080,11 @@ fn infer_field(f: &FieldExpr, env: &TypeEnv, symbols: &SymbolTable) -> Ty {
                     }
                 }
             }
+            if let Some(owner) = inherited_static_field_owner(symbols, &class_fqn, f.field.text.as_str()) {
+                if let Some(field) = symbols.classes.get(&owner).and_then(|c| c.fields.get(f.field.text.as_str())) {
+                    return lower_member_type(&field.ty, &owner, symbols);
+                }
+            }
         }
         // `IfaceName.FIELD` — interface fields are implicitly
         // `public static final`, so the receiver-as-type-name
@@ -2494,6 +2499,26 @@ fn inherited_interface_method<'a>(
 /// some value of type `ClassName`. Single-segment names route
 /// through the unit's bare→FQN map; multi-segment names are
 /// joined verbatim.
+/// The class declaring the static field `name` that `class_fqn` inherits,
+/// when `class_fqn` itself declares no field of that name: `Sub.count`
+/// reads `Base`'s, as in Java. `None` when the nearest declaration on the
+/// chain is an instance field, or there is none.
+pub fn inherited_static_field_owner(symbols: &SymbolTable, class_fqn: &str, name: &str) -> Option<String> {
+    if symbols.classes.get(class_fqn)?.fields.contains_key(name) {
+        return None;
+    }
+    let mut cursor = symbols.classes.get(class_fqn)?.extends_fqn.clone();
+    for _ in 0..64 {
+        let fqn = cursor?;
+        let class = symbols.classes.get(&fqn)?;
+        if let Some(field) = class.fields.get(name) {
+            return field.is_static.then_some(fqn);
+        }
+        cursor = class.extends_fqn.clone();
+    }
+    None
+}
+
 pub(crate) fn path_resolves_to_class(
     qn: &juxc_ast::QualifiedName,
     env: &TypeEnv,

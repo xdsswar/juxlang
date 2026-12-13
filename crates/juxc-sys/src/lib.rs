@@ -17,6 +17,7 @@
 //! | `__jux_str_eq(a, b)` | two strings hold the same bytes |
 //! | `__jux_write_bool(b)` | write `true` / `false` to stdout |
 //! | `__jux_panic(msg)` | write `panic: <msg>` to stderr, exit 101 |
+//! | `__jux_die(msg)` | write `<msg>` to stderr, exit 101 (an uncaught exception's report) |
 //! | `__jux_alloc(size)` | zeroed heap memory from the process heap; stops the program when there is none |
 //! | `__jux_write_hex(v)` | write `0x` and an unsigned value in lowercase hex to stdout |
 //!
@@ -33,6 +34,7 @@ pub const WRITE_CHAR: &str = "__jux_write_char";
 pub const STR_EQ: &str = "__jux_str_eq";
 pub const WRITE_BOOL: &str = "__jux_write_bool";
 pub const PANIC: &str = "__jux_panic";
+pub const DIE: &str = "__jux_die";
 pub const ALLOC: &str = "__jux_alloc";
 pub const WRITE_HEX: &str = "__jux_write_hex";
 
@@ -89,6 +91,19 @@ pub fn add_shims(module: &mut Module, main: &str, main_returns: bool) {
     let p = b.data_addr(prefix);
     let n = b.konst(7);
     b.call(Callee::Func(WRITE.into()), vec![err, p, n], None);
+    let (ptr, len) = str_parts(&mut b, msg);
+    b.call(Callee::Func(WRITE.into()), vec![err, ptr, len], None);
+    let p = b.data_addr(nl);
+    let one = b.konst(1);
+    b.call(Callee::Func(WRITE.into()), vec![err, p, one], None);
+    let code = b.konst(PANIC_EXIT);
+    b.call(k32("ExitProcess"), vec![code], None);
+    b.terminate(Term::Unreachable);
+    module.functions.push(b.finish());
+
+    let mut b = FunctionBuilder::new(DIE, vec![Ty::Ptr], None);
+    let msg = b.param(0);
+    let err = b.konst(STDERR);
     let (ptr, len) = str_parts(&mut b, msg);
     b.call(Callee::Func(WRITE.into()), vec![err, ptr, len], None);
     let p = b.data_addr(nl);
