@@ -26,6 +26,10 @@ Hard requirements:
    is the program's own code plus the few OS calls it makes.
 6. **Very tiny, very low memory.** Smallest binary and smallest working set
    that the program allows; size and memory are tested like correctness.
+7. **Any desktop platform and any chip.** The same language builds programs
+   for every desktop and server operating system and firmware for any
+   microcontroller (no OS). Rux targets operating systems only; chips go
+   beyond it (section 7a).
 
 ## 2. What Rux gives us
 
@@ -280,19 +284,91 @@ Windows process: the working set includes the shared pages of `ntdll` and
 `kernel32` and the console attachment, about 3 MB. Private memory is the part
 the program controls, so it is the target.
 
+## 7a. Targets: any desktop platform, any chip
+
+**Why "any" is reachable.** CPU cores are few; chips are many. Every STM32,
+nRF52, RP2040, SAM, LPC, GD32 and Kinetis runs an ARM Cortex-M core; every
+ESP32-C3/C6, CH32V and GD32V a RISC-V core. What differs between chips is the
+memory map, the interrupt table and the peripheral registers: **data, not
+compiler code.** So the compiler grows by CPU core, and chips are added as
+descriptions:
+
+- **Chip descriptions are generated, not written.** Vendors publish CMSIS-SVD
+  files (and RISC-V equivalents) for nearly every ARM and RISC-V chip: memory
+  ranges, interrupt names, every peripheral register and bit field. A new
+  `juxc-bindgen` ingest turns an SVD file into a chip preset (memory map,
+  vector table) plus typed Jux register declarations (volatile `pointer<T>`
+  accessors). Adding a chip is running one command.
+- **CPU descriptions are tables where possible.** Registers, calling
+  convention, and instruction formats per core live in one table-driven
+  description per architecture, so a new core is an encoder plus its tables,
+  not a new back end.
+
+**Three tiers:**
+
+| Tier | How | Covers |
+|---|---|---|
+| 1. Own native encoders | written in `juxc`, self-contained | x86-64, AArch64, ARM Thumb-2 (Cortex-M, also 32-bit Cortex-A), RISC-V RV32/RV64: all desktops, servers, phones, and most modern microcontrollers |
+| 2. More own encoders | same, added by demand | Xtensa (ESP32, ESP32-S3), AVR (Arduino), MSP430, WebAssembly (browsers and WASI), x86 32-bit, LoongArch, PowerPC |
+| 3. Portable C output | `juxc` emits C99 for the chip vendor's C compiler | any other chip with a C compiler (8051, PIC, RL78, DSPs...): the fallback that makes "any chip" true from day one, until a native encoder exists |
+
+Tier 3 breaks "no C compiler" only for chips that have no tier 1 or 2
+encoder, and only by choice of target. The C it emits has no runtime either.
+
+**Operating systems:** Windows, Linux, macOS, FreeBSD first; then Android and
+iOS (AArch64 + their loaders), other BSDs, and bare metal. Each is an OS layer
+(`juxc-sys` shims) plus an output format: PE, ELF, Mach-O.
+
+A target is four pieces; everything above them (front end, HIR, LIR, passes)
+is shared.
+
+| Piece | Operating systems | Chips (bare metal) |
+|---|---|---|
+| CPU encoder | x86-64 (done), AArch64 | ARM Cortex-M (Thumb-2: STM32, nRF52, RP2040/RP2350), RISC-V RV32 (ESP32-C3/C6, CH32V, GD32V); later Xtensa (classic ESP32, S3), AVR (Arduino Uno, 8-bit, 16-bit pointers) |
+| Calling convention | Microsoft x64 (done), System V x86-64, AAPCS64 | AAPCS (Cortex-M), RISC-V ILP32 |
+| Output format | PE (done), ELF, Mach-O (signed on Apple Silicon) | ELF (for debuggers), raw `.bin`, Intel `.hex`, UF2 |
+| OS layer | `juxc-sys` OS calls | board support: vector table, reset handler (copy `.data`, zero `.bss`, call `main`), memory map (flash and RAM ranges from a chip preset or `jux.toml`) |
+
+**Language pieces chips need** (all useful on desktops too):
+
+- Unsigned and exact-width integers: `ubyte`, `ushort`, `uint`, `ulong`.
+- Volatile access through `pointer<T>` at a fixed address, never removed or
+  reordered by the optimizer: hardware registers.
+- `@interrupt("NAME")` places a function in the vector table.
+- `@section("name")` places code or data.
+- No heap unless asked for: ownership frees to the stack and static memory; an
+  opt-in heap has a fixed size.
+- Inline assembly for instructions with no Jux form.
+- A size report after every build: flash and RAM used out of the chip's total.
+
+**Testing without hardware:** QEMU runs Cortex-M and RISC-V images. Flashing
+real boards: UF2 and `.bin` written directly; probe-rs for debug probes.
+
+**References:** Rust embedded (`cortex-m-rt`), Zig, TinyGo. Rux has no chip
+targets.
+
 ## 8. Phases
 
 1. **Done.** **Hello world, Windows x86-64:** LIR, x86-64 codegen, COFF/PE writer,
    `juxc-sys` entry point and console write. Behind `--backend native`.
    Measure size and working set against today's rustc output.
-2. **Core language:** HIR lowering of structs, enums, `match`, generics, classes
-   and virtual calls; ownership drops; RC with count elision.
+2. **Core language:** unsigned integers and `char`; constants and module
+   variables; HIR lowering of structs, records, enums, `match`, generics,
+   classes and virtual calls; ownership drops; RC with count elision;
+   `pointer<T>` with volatile access; register allocation.
 3. **Runtime and std:** allocator, strings, collections, I/O, all in Jux.
 4. **Closures, exceptions, pointers:** environments, outcome lowering, owned
    buffers and `adopt`, escape analysis.
 5. **Foreign input:** COFF + `.lib` reader first (C, Rust staticlibs, C++
    `extern "C"` on Windows), then C++ classes via libclang, then template shims.
-6. **More targets:** AArch64, ELF, Mach-O.
+6. **More OS targets:** Linux x86-64 (System V, ELF) first, being cheap: it
+   reuses the x86-64 encoder; then AArch64, Mach-O, FreeBSD.
+7. **Chips:** RISC-V RV32 and Cortex-M encoders, board support, `.bin`/`.hex`/
+   UF2 output, `@interrupt`, size report, SVD ingest for chip presets and
+   register declarations. First milestone: a blinking LED, tested in QEMU.
+   Unsigned integers and volatile pointers land early, in phase 2.
+8. **Any chip:** the portable C99 back end (tier 3), then tier 2 encoders by
+   demand.
 
 ## 9. Open decisions
 
