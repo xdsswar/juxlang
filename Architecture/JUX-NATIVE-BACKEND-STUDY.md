@@ -352,8 +352,10 @@ targets.
 1. **Done.** **Hello world, Windows x86-64:** LIR, x86-64 codegen, COFF/PE writer,
    `juxc-sys` entry point and console write. Behind `--backend native`.
    Measure size and working set against today's rustc output.
-2. **Core language:** unsigned integers and `char`; constants and module
-   variables; HIR lowering of structs, records, enums, `match`, generics,
+2. **Core language:** ~~unsigned integers and `char`~~ (done: the full
+   integer family, pointer-sized `int`, Jux's panic wording, all checked by
+   parity tests against the default build); ~~constants~~ (done, folded at
+   compile time); static fields (with classes); HIR lowering of structs, records, enums, `match`, generics,
    classes and virtual calls; ownership drops; RC with count elision;
    `pointer<T>` with volatile access; register allocation.
 3. **Runtime and std:** allocator, strings, collections, I/O, all in Jux.

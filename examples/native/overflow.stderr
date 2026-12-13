@@ -1,0 +1,2 @@
+panic: integer overflow in addition
+    at overflow.jux:6:5

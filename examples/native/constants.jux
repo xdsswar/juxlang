@@ -1,0 +1,29 @@
+// Native backend: top-level constants are folded at compile time. A use is
+// one immediate load, and inside `print` the value joins the literal text.
+const int LIMIT = 10;
+const long BIG = 1L << 40;
+const ubyte MASK = 0xF0ub;
+const ulong ALL = 4000000000uL * 3uL;
+const int NEG = -LIMIT * 3 + 1;
+const bool DEBUG = LIMIT > 5 && BIG != 0L;
+const char INITIAL = 'J';
+const String NAME = "Jux";
+const String GREETING = "Hello, " + NAME + "!";
+final int DERIVED = LIMIT *% 3 >> 1;
+const SHIFTED = (byte) (MASK >> 2);
+const int WRAPPED = 2147483647 +% 1;
+
+int scaled(int x) { return x * LIMIT; }
+
+public void main() {
+    print(GREETING);
+    print($"LIMIT = ${LIMIT}, BIG = ${BIG}, NEG = ${NEG}");
+    print($"MASK = ${MASK}, ALL = ${ALL}");
+    print($"DEBUG = ${DEBUG}, INITIAL = ${INITIAL}, DERIVED = ${DERIVED}");
+    print($"SHIFTED = ${SHIFTED}, WRAPPED = ${WRAPPED}");
+    print(scaled(LIMIT + 2));
+    int total = 0;
+    for (int i = 0; i < LIMIT; i++) { total += i; }
+    print(total);
+    if (DEBUG) { print(NAME + " debug build"); }
+}

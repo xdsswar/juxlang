@@ -194,22 +194,23 @@ impl<'m> ModuleCx<'m> {
         }
     }
 
-    /// Sign-extend `rax` from `ty` in place.
+    /// Extend `rax` from `ty` in place, keeping the value invariant.
     fn normalize(&mut self, ty: Ty) {
-        self.asm.movsx(RAX, RAX, ty);
+        self.asm.extend(RAX, RAX, ty);
     }
 
     /// After an operation left its result in `rax`: when checked, jump to the
     /// failure stub if the result overflowed `ty`; then keep the value
-    /// invariant (sign-extended to 64 bits).
+    /// invariant. At 64 bits the flags tell: overflow for signed, carry for
+    /// unsigned. Narrower, the 64-bit result must equal its own extension.
     fn finish_checked(&mut self, ty: Ty, check: Option<DataId>, fixups: &mut Vec<Fixup>) {
         match (check, ty) {
-            (Some(msg), Ty::I64) => {
-                let at = self.asm.jcc(Cond::O);
+            (Some(msg), Ty::I64 | Ty::U64) => {
+                let at = self.asm.jcc(if ty == Ty::I64 { Cond::O } else { Cond::B });
                 fixups.push(Fixup::Stub(at, msg));
             }
-            (Some(msg), Ty::I8 | Ty::I16 | Ty::I32) => {
-                self.asm.movsx(RCX, RAX, ty);
+            (Some(msg), Ty::I8 | Ty::I16 | Ty::I32 | Ty::U8 | Ty::U16 | Ty::U32) => {
+                self.asm.extend(RCX, RAX, ty);
                 self.asm.alu(0x39, RAX, RCX); // cmp rax, rcx
                 let at = self.asm.jcc(Cond::NE);
                 fixups.push(Fixup::Stub(at, msg));
@@ -240,6 +241,9 @@ impl<'m> ModuleCx<'m> {
                     BinOp::And => asm.alu(0x21, RAX, RCX),
                     BinOp::Or => asm.alu(0x09, RAX, RCX),
                     BinOp::Xor => asm.alu(0x31, RAX, RCX),
+                    // `mul` (rdx:rax) sets the carry an unsigned 64-bit
+                    // overflow check reads; the low half equals `imul`'s.
+                    BinOp::Mul if *ty == Ty::U64 && check.is_some() => asm.f7(4, RCX),
                     BinOp::Mul => asm.imul(RAX, RCX),
                     BinOp::SDiv | BinOp::SRem => {
                         asm.cqo();
@@ -274,6 +278,8 @@ impl<'m> ModuleCx<'m> {
                     CmpOp::Gt => Cond::G,
                     CmpOp::Ge => Cond::GE,
                     CmpOp::ULt => Cond::B,
+                    CmpOp::ULe => Cond::BE,
+                    CmpOp::UGt => Cond::A,
                     CmpOp::UGe => Cond::AE,
                 };
                 self.asm.setcc_rax(cc);
@@ -302,7 +308,7 @@ impl<'m> ModuleCx<'m> {
             }
             Inst::Load { dst, ty, addr } => {
                 self.asm.load64(RAX, RBP, home(*addr));
-                self.asm.load_sx(RAX, RAX, 0, *ty);
+                self.asm.load_ext(RAX, RAX, 0, *ty);
                 self.asm.store64(RBP, home(*dst), RAX);
             }
             Inst::Store { ty, addr, val } => {

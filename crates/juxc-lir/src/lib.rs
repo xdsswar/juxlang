@@ -7,23 +7,29 @@
 //! the instruction that defines it. Mutable locals are `Alloca` slots read and
 //! written with `Load`/`Store`, so phase 1 needs no `Phi`.
 //!
-//! **Value invariant.** Every register holds a 64-bit value. An integer of a
-//! narrower type is kept sign-extended to 64 bits, a `Bool` is 0 or 1. Every
-//! instruction that produces a narrow value re-establishes this, so consumers
-//! never re-extend.
+//! **Value invariant.** Every register holds a 64-bit value. A narrower signed
+//! integer is kept sign-extended to 64 bits, a narrower unsigned one
+//! zero-extended, a `Bool` is 0 or 1. Every instruction that produces a narrow
+//! value re-establishes this, so consumers never re-extend.
 //!
 //! See `Architecture/JUX-NATIVE-PHASE1.md` §3.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 
-/// The machine type of a value or memory access.
+/// The machine type of a value or memory access. Integer types carry their
+/// signedness: it decides extension on load and truncation, and how checked
+/// arithmetic detects overflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ty {
     I8,
     I16,
     I32,
     I64,
+    U8,
+    U16,
+    U32,
+    U64,
     /// A pointer: 64 bits, never range-checked.
     Ptr,
 }
@@ -32,11 +38,15 @@ impl Ty {
     /// Size in bytes of a value of this type in memory.
     pub fn size(self) -> u32 {
         match self {
-            Ty::I8 => 1,
-            Ty::I16 => 2,
-            Ty::I32 => 4,
-            Ty::I64 | Ty::Ptr => 8,
+            Ty::I8 | Ty::U8 => 1,
+            Ty::I16 | Ty::U16 => 2,
+            Ty::I32 | Ty::U32 => 4,
+            Ty::I64 | Ty::U64 | Ty::Ptr => 8,
         }
+    }
+
+    pub fn is_signed(self) -> bool {
+        matches!(self, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64)
     }
 
     fn name(self) -> &'static str {
@@ -45,6 +55,10 @@ impl Ty {
             Ty::I16 => "i16",
             Ty::I32 => "i32",
             Ty::I64 => "i64",
+            Ty::U8 => "u8",
+            Ty::U16 => "u16",
+            Ty::U32 => "u32",
+            Ty::U64 => "u64",
             Ty::Ptr => "ptr",
         }
     }
@@ -95,6 +109,8 @@ pub enum CmpOp {
     Gt,
     Ge,
     ULt,
+    ULe,
+    UGt,
     UGe,
 }
 
@@ -132,12 +148,12 @@ pub enum Inst {
     Cmp { dst: Reg, op: CmpOp, a: Reg, b: Reg },
     /// `dst = op a` at width `ty`; `check` as for [`Inst::Bin`] (only `Neg`).
     Un { dst: Reg, op: UnOp, ty: Ty, a: Reg, check: Option<DataId> },
-    /// `dst = a` truncated to `ty` and sign-extended back (a cast).
+    /// `dst = a` truncated to `ty` and extended back by its signedness (a cast).
     Trunc { dst: Reg, ty: Ty, a: Reg },
     /// `dst = address of a fresh stack slot` of `size` bytes. The slot lives
     /// for the whole function.
     Alloca { dst: Reg, size: u32 },
-    /// `dst = *(ty*)addr`, sign-extended.
+    /// `dst = *(ty*)addr`, extended by the signedness of `ty`.
     Load { dst: Reg, ty: Ty, addr: Reg },
     /// `*(ty*)addr = val`.
     Store { ty: Ty, addr: Reg, val: Reg },

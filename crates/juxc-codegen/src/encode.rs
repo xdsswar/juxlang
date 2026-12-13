@@ -21,6 +21,8 @@ pub enum Cond {
     AE = 0x3,
     E = 0x4,
     NE = 0x5,
+    BE = 0x6,
+    A = 0x7,
     L = 0xC,
     GE = 0xD,
     LE = 0xE,
@@ -92,35 +94,41 @@ impl Asm {
         self.mem(dst, base, disp);
     }
 
-    /// Load `ty` from `[base + disp]` into `dst`, sign-extended to 64 bits.
-    pub fn load_sx(&mut self, dst: u8, base: u8, disp: i32, ty: Ty) {
-        self.rex(true, dst, base);
+    /// Load `ty` from `[base + disp]` into `dst`, extended to 64 bits by the
+    /// signedness of `ty` (a 32-bit destination zero-extends on its own).
+    pub fn load_ext(&mut self, dst: u8, base: u8, disp: i32, ty: Ty) {
+        match ty {
+            Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::U64 | Ty::Ptr => self.rex(true, dst, base),
+            Ty::U8 | Ty::U16 | Ty::U32 => self.rex(false, dst, base),
+        }
         match ty {
             Ty::I8 => self.b(&[0x0F, 0xBE]),
             Ty::I16 => self.b(&[0x0F, 0xBF]),
             Ty::I32 => self.code.push(0x63),
-            Ty::I64 | Ty::Ptr => self.code.push(0x8B),
+            Ty::U8 => self.b(&[0x0F, 0xB6]),
+            Ty::U16 => self.b(&[0x0F, 0xB7]),
+            Ty::U32 | Ty::I64 | Ty::U64 | Ty::Ptr => self.code.push(0x8B),
         }
         self.mem(dst, base, disp);
     }
 
     /// Store the low `ty` bits of `src` to `[base + disp]`.
     pub fn store_ty(&mut self, base: u8, disp: i32, src: u8, ty: Ty) {
-        match ty {
-            Ty::I8 => {
+        match ty.size() {
+            1 => {
                 self.rex(false, src, base);
                 self.code.push(0x88);
             }
-            Ty::I16 => {
+            2 => {
                 self.code.push(0x66);
                 self.rex(false, src, base);
                 self.code.push(0x89);
             }
-            Ty::I32 => {
+            4 => {
                 self.rex(false, src, base);
                 self.code.push(0x89);
             }
-            Ty::I64 | Ty::Ptr => {
+            _ => {
                 self.rex(true, src, base);
                 self.code.push(0x89);
             }
@@ -238,8 +246,9 @@ impl Asm {
         self.b(&[0x48, 0x99]);
     }
 
-    /// `dst = sign-extend(low ty bits of src)`.
-    pub fn movsx(&mut self, dst: u8, src: u8, ty: Ty) {
+    /// `dst = extend(low ty bits of src)`, sign- or zero-extending by the
+    /// signedness of `ty`.
+    pub fn extend(&mut self, dst: u8, src: u8, ty: Ty) {
         match ty {
             Ty::I8 => {
                 self.rex(true, dst, src);
@@ -253,7 +262,22 @@ impl Asm {
                 self.rex(true, dst, src);
                 self.code.push(0x63);
             }
-            Ty::I64 | Ty::Ptr => {
+            Ty::U8 => {
+                self.rex(false, dst, src);
+                self.b(&[0x0F, 0xB6]);
+            }
+            Ty::U16 => {
+                self.rex(false, dst, src);
+                self.b(&[0x0F, 0xB7]);
+            }
+            Ty::U32 => {
+                // mov r32, r32 zero-extends.
+                self.rex(false, src, dst);
+                self.code.push(0x89);
+                self.rr(src, dst);
+                return;
+            }
+            Ty::I64 | Ty::U64 | Ty::Ptr => {
                 if dst != src {
                     self.mov_rr(dst, src);
                 }
@@ -319,9 +343,13 @@ mod tests {
         assert_eq!(enc(|a| a.imul(RAX, RCX)), [0x48, 0x0F, 0xAF, 0xC1]);
         assert_eq!(enc(|a| a.f7(7, RCX)), [0x48, 0xF7, 0xF9]); // idiv rcx
         assert_eq!(enc(|a| a.shift_cl(4, RAX)), [0x48, 0xD3, 0xE0]); // shl rax, cl
-        assert_eq!(enc(|a| a.movsx(RCX, RAX, Ty::I32)), [0x48, 0x63, 0xC8]); // movsxd rcx, eax
-        assert_eq!(enc(|a| a.movsx(RAX, RAX, Ty::I8)), [0x48, 0x0F, 0xBE, 0xC0]);
-        assert_eq!(enc(|a| a.load_sx(RAX, RAX, 0, Ty::I16)), [0x48, 0x0F, 0xBF, 0x40, 0x00]);
+        assert_eq!(enc(|a| a.extend(RCX, RAX, Ty::I32)), [0x48, 0x63, 0xC8]); // movsxd rcx, eax
+        assert_eq!(enc(|a| a.extend(RAX, RAX, Ty::I8)), [0x48, 0x0F, 0xBE, 0xC0]);
+        assert_eq!(enc(|a| a.extend(RCX, RAX, Ty::U8)), [0x0F, 0xB6, 0xC8]); // movzx ecx, al
+        assert_eq!(enc(|a| a.extend(RCX, RAX, Ty::U32)), [0x89, 0xC1]); // mov ecx, eax
+        assert_eq!(enc(|a| a.load_ext(RAX, RAX, 0, Ty::I16)), [0x48, 0x0F, 0xBF, 0x40, 0x00]);
+        assert_eq!(enc(|a| a.load_ext(RAX, RAX, 0, Ty::U16)), [0x0F, 0xB7, 0x40, 0x00]);
+        assert_eq!(enc(|a| a.load_ext(RAX, RAX, 0, Ty::U32)), [0x8B, 0x40, 0x00]);
         assert_eq!(enc(|a| a.store_ty(RAX, 0, RCX, Ty::I8)), [0x88, 0x48, 0x00]);
         assert_eq!(enc(|a| a.store_ty(RAX, 0, RCX, Ty::I16)), [0x66, 0x89, 0x48, 0x00]);
         assert_eq!(enc(|a| a.mov_imm(RAX, 0)), [0x31, 0xC0]);

@@ -12,7 +12,11 @@
 //! <<% >>%` family wraps. A narrower operand is widened to the wider type of
 //! the two, which is free because every register holds a sign-extended value.
 
+mod consts;
+
 use std::collections::HashMap;
+
+use consts::ConstState;
 
 use juxc_ast::{
     BinaryOp, Block, CompilationUnit, ElseBranch, Expr, FnDecl, FnModifier, Ident, IfStmt, InterpSegment,
@@ -20,32 +24,52 @@ use juxc_ast::{
 };
 use juxc_diagnostics::{code::Code, Diagnostic};
 use juxc_lir::{BinOp, BlockId, Callee, CmpOp, DataId, FunctionBuilder, Module, Reg, Term, Ty, UnOp};
-use juxc_source::Span;
+use juxc_source::{SourceFile, Span};
 
-/// A Jux type the phase 1 subset knows.
+/// A Jux type the native backend knows so far.
+///
+/// `int` and `uint` are pointer-sized, as Jux defines them (Rust's `isize` /
+/// `usize`): 64 bits on the x86-64 target, 32 on a 32-bit chip. They stay
+/// distinct from `long`/`i64` for overloading even where the width matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JTy {
-    Byte,
-    Short,
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    I64,
+    U64,
     Int,
-    Long,
+    UInt,
     Bool,
+    Char,
     Str,
 }
 
 impl JTy {
     fn lir(self) -> Ty {
         match self {
-            JTy::Byte | JTy::Bool => Ty::I8,
-            JTy::Short => Ty::I16,
-            JTy::Int => Ty::I32,
-            JTy::Long => Ty::I64,
+            JTy::I8 => Ty::I8,
+            JTy::U8 | JTy::Bool => Ty::U8,
+            JTy::I16 => Ty::I16,
+            JTy::U16 => Ty::U16,
+            JTy::I32 => Ty::I32,
+            JTy::U32 | JTy::Char => Ty::U32,
+            // Pointer width of the target (x86-64).
+            JTy::I64 | JTy::Int => Ty::I64,
+            JTy::U64 | JTy::UInt => Ty::U64,
             JTy::Str => Ty::Ptr,
         }
     }
 
     fn is_int(self) -> bool {
-        matches!(self, JTy::Byte | JTy::Short | JTy::Int | JTy::Long)
+        !matches!(self, JTy::Bool | JTy::Char | JTy::Str)
+    }
+
+    fn is_signed(self) -> bool {
+        self.lir().is_signed()
     }
 
     fn bits(self) -> i64 {
@@ -53,38 +77,72 @@ impl JTy {
     }
 
     fn min(self) -> i64 {
-        match self {
-            JTy::Byte => i8::MIN as i64,
-            JTy::Short => i16::MIN as i64,
-            JTy::Int => i32::MIN as i64,
+        match self.bits() {
+            8 => i8::MIN as i64,
+            16 => i16::MIN as i64,
+            32 => i32::MIN as i64,
             _ => i64::MIN,
         }
     }
 
+    /// Symbol code for overloads; unique per type.
     fn code(self) -> &'static str {
         match self {
-            JTy::Byte => "b",
-            JTy::Short => "s",
+            JTy::I8 => "b",
+            JTy::U8 => "B",
+            JTy::I16 => "s",
+            JTy::U16 => "S",
+            JTy::I32 => "w",
+            JTy::U32 => "W",
+            JTy::I64 => "l",
+            JTy::U64 => "L",
             JTy::Int => "i",
-            JTy::Long => "l",
+            JTy::UInt => "I",
             JTy::Bool => "z",
-            JTy::Str => "S",
+            JTy::Char => "c",
+            JTy::Str => "T",
         }
     }
 
     fn name(self) -> &'static str {
         match self {
-            JTy::Byte => "byte",
-            JTy::Short => "short",
+            JTy::I8 => "byte",
+            JTy::U8 => "ubyte",
+            JTy::I16 => "short",
+            JTy::U16 => "ushort",
+            JTy::I32 => "i32",
+            JTy::U32 => "u32",
+            JTy::I64 => "long",
+            JTy::U64 => "ulong",
             JTy::Int => "int",
-            JTy::Long => "long",
+            JTy::UInt => "uint",
             JTy::Bool => "bool",
+            JTy::Char => "char",
             JTy::Str => "String",
         }
     }
+
+    fn from_name(name: &str) -> Option<JTy> {
+        Some(match name {
+            "byte" | "i8" => JTy::I8,
+            "ubyte" | "u8" => JTy::U8,
+            "short" | "i16" => JTy::I16,
+            "ushort" | "u16" => JTy::U16,
+            "i32" => JTy::I32,
+            "u32" => JTy::U32,
+            "long" | "i64" => JTy::I64,
+            "ulong" | "u64" => JTy::U64,
+            "int" => JTy::Int,
+            "uint" => JTy::UInt,
+            "bool" | "boolean" => JTy::Bool,
+            "char" => JTy::Char,
+            "String" => JTy::Str,
+            _ => return None,
+        })
+    }
 }
 
-/// The wider of two integer types.
+/// The wider of two integer types (the first on a tie).
 fn wider(a: JTy, b: JTy) -> JTy {
     if a.bits() >= b.bits() {
         a
@@ -110,9 +168,11 @@ pub struct Lowered {
 }
 
 /// Lower every user unit (`units[user_start..]`) into one module with the
-/// `juxc-sys` shims. Diagnostics, if any, are `E0909` errors.
-pub fn lower_program(units: &[CompilationUnit], user_start: usize) -> Lowered {
-    let mut lw = Lowerer { module: juxc_sys::new_module(), fns: HashMap::new(), diags: Vec::new() };
+/// `juxc-sys` shims. `sources` (same order as `units`) name the place a
+/// panic reports. Diagnostics, if any, are `E0909` errors.
+pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, sources: &'s [SourceFile]) -> Lowered {
+    let mut lw =
+        Lowerer { module: juxc_sys::new_module(), fns: HashMap::new(), consts: HashMap::new(), diags: Vec::new(), sources };
     let user: Vec<&CompilationUnit> = units[user_start.min(units.len())..].iter().filter(|u| !u.is_external).collect();
 
     // Signatures first, so calls resolve in any order.
@@ -131,7 +191,9 @@ pub fn lower_program(units: &[CompilationUnit], user_start: usize) -> Lowered {
                 TopLevelDecl::Interface(d) => lw.unsupported(d.span, "interfaces"),
                 TopLevelDecl::Annotation(d) => lw.unsupported(d.span, "annotation types"),
                 TopLevelDecl::TypeAlias(d) => lw.unsupported(d.span, "type aliases"),
-                TopLevelDecl::Const(d) => lw.unsupported(d.span, "top-level constants"),
+                TopLevelDecl::Const(d) => {
+                    lw.consts.insert(d.name.text.clone(), ConstState::Pending(d));
+                }
                 TopLevelDecl::ExternBlock(d) => lw.unsupported(d.span, "`@extern` blocks"),
             }
         }
@@ -147,6 +209,12 @@ pub fn lower_program(units: &[CompilationUnit], user_start: usize) -> Lowered {
             sig.symbol = format!("{}${codes}", sig.symbol);
         }
         lw.fns.entry(f.name.text.clone()).or_default().push(sig.clone());
+    }
+
+    // Fold every constant, so a bad one is reported even when unused.
+    let names: Vec<String> = lw.consts.keys().cloned().collect();
+    for name in names {
+        let _ = lw.constant(&name);
     }
 
     let main = lw.fns.get("main").and_then(|v| v.iter().find(|s| s.params.is_empty())).cloned();
@@ -167,13 +235,15 @@ pub fn lower_program(units: &[CompilationUnit], user_start: usize) -> Lowered {
     Lowered { module: lw.module, diagnostics: lw.diags }
 }
 
-struct Lowerer {
+struct Lowerer<'s> {
     module: Module,
     fns: HashMap<String, Vec<Sig>>,
+    consts: HashMap<String, ConstState<'s>>,
     diags: Vec<Diagnostic>,
+    sources: &'s [SourceFile],
 }
 
-impl Lowerer {
+impl Lowerer<'_> {
     fn unsupported(&mut self, span: Span, what: &str) {
         self.diags.push(
             Diagnostic::error(Code::E0909_NativeUnsupported, format!("the native backend does not support {what} yet"))
@@ -191,19 +261,13 @@ impl Lowerer {
             && t.ptr_depth == 0
             && t.name.segments.len() == 1;
         let name = t.name.segments.last().map(|s| s.text.as_str()).unwrap_or("");
-        let jt = match name {
-            "byte" if plain => JTy::Byte,
-            "short" if plain => JTy::Short,
-            "int" if plain => JTy::Int,
-            "long" if plain => JTy::Long,
-            "bool" | "boolean" if plain => JTy::Bool,
-            "String" if plain => JTy::Str,
-            _ => {
+        match JTy::from_name(name).filter(|_| plain) {
+            Some(jt) => Ok(jt),
+            None => {
                 self.unsupported(t.span, &format!("the type `{}`", type_text(t)));
-                return Err(Skip);
+                Err(Skip)
             }
-        };
-        Ok(jt)
+        }
     }
 
     fn signature(&mut self, f: &FnDecl) -> R<Sig> {
@@ -294,8 +358,8 @@ enum Piece<'e> {
     Val(std::borrow::Cow<'e, Expr>),
 }
 
-struct FnCx<'l> {
-    lw: &'l mut Lowerer,
+struct FnCx<'l, 's> {
+    lw: &'l mut Lowerer<'s>,
     b: FunctionBuilder,
     scopes: Vec<HashMap<String, Local>>,
     loops: Vec<LoopCx>,
@@ -304,7 +368,7 @@ struct FnCx<'l> {
     hint: Span,
 }
 
-impl FnCx<'_> {
+impl FnCx<'_, '_> {
     fn skip<T>(&mut self, span: Span, what: &str) -> R<T> {
         let span = if span == Span::DUMMY { self.hint } else { span };
         self.lw.unsupported(span, what);
@@ -319,12 +383,27 @@ impl FnCx<'_> {
         self.lw.module.intern_str(text)
     }
 
-    /// Stop the program with `text` when `cond` is true.
-    fn panic_if(&mut self, cond: Reg, text: &str) {
+    /// The text a failed check reports: Jux's wording, then the statement it
+    /// happened in, as every Jux program reports an uncaught panic:
+    /// `panic: integer overflow in addition` / `    at main.jux:6:5`.
+    fn panic_msg(&mut self, what: &str) -> DataId {
+        let text = match self.lw.sources.get(self.hint.file as usize) {
+            Some(src) if self.hint != Span::DUMMY => {
+                let (line, col) = src.line_col(self.hint.start as usize);
+                let file = src.path().display().to_string().replace('\\', "/");
+                format!("{what}\n    at {file}:{line}:{col}")
+            }
+            _ => what.to_string(),
+        };
+        self.msg(&text)
+    }
+
+    /// Stop the program with `what` when `cond` is true.
+    fn panic_if(&mut self, cond: Reg, what: &str) {
         let (fail, ok) = (self.b.new_block(), self.b.new_block());
         self.b.terminate(Term::Branch { cond, then: fail, other: ok });
         self.b.switch_to(fail);
-        let m = self.msg(text);
+        let m = self.panic_msg(what);
         let s = self.b.data_addr(m);
         self.b.call(Callee::Func(juxc_sys::PANIC.into()), vec![s], None);
         self.b.terminate(Term::Unreachable);
@@ -563,7 +642,9 @@ impl FnCx<'_> {
                     let f = match t {
                         JTy::Str => juxc_sys::WRITE_STR,
                         JTy::Bool => juxc_sys::WRITE_BOOL,
-                        _ => juxc_sys::WRITE_I64,
+                        JTy::Char => juxc_sys::WRITE_CHAR,
+                        t if t.is_signed() => juxc_sys::WRITE_I64,
+                        _ => juxc_sys::WRITE_U64,
                     };
                     self.b.call(Callee::Func(f.into()), vec![r], None);
                 }
@@ -584,6 +665,12 @@ impl FnCx<'_> {
                     }
                 }
             }
+            Expr::Path(p) if p.segments.len() == 1 && self.lookup(&p.segments[0].text).is_none() => {
+                match self.lw.constant(&p.segments[0].text) {
+                    Some(c) => out.push(Piece::Lit(c?.0.render())),
+                    None => out.push(Piece::Val(std::borrow::Cow::Borrowed(e))),
+                }
+            }
             Expr::Binary(b) if b.op == BinaryOp::Add && self.type_of(e)? == Some(JTy::Str) => {
                 self.flatten(&b.left, out)?;
                 self.flatten(&b.right, out)?;
@@ -599,18 +686,24 @@ impl FnCx<'_> {
     /// literal with no suffix, which takes the type its context wants.
     fn type_of(&mut self, e: &Expr) -> R<Option<JTy>> {
         Ok(match e {
-            Expr::Literal(Literal::Int(i)) => match i.kind {
-                None => None,
-                Some(IntKind::Byte) => Some(JTy::Byte),
-                Some(IntKind::Short) => Some(JTy::Short),
-                Some(IntKind::Long) => Some(JTy::Long),
-                Some(_) => return self.skip(e.span(), "unsigned integers"),
-            },
+            Expr::Literal(Literal::Int(i)) => i.kind.map(|k| match k {
+                IntKind::Byte => JTy::I8,
+                IntKind::UByte => JTy::U8,
+                IntKind::Short => JTy::I16,
+                IntKind::UShort => JTy::U16,
+                IntKind::UInt => JTy::UInt,
+                IntKind::Long => JTy::I64,
+                IntKind::ULong => JTy::U64,
+            }),
             Expr::Literal(Literal::Bool(_)) => Some(JTy::Bool),
+            Expr::Literal(Literal::Char(_)) => Some(JTy::Char),
             Expr::Literal(Literal::String(_)) | Expr::InterpString(_) => Some(JTy::Str),
             Expr::Path(p) if p.segments.len() == 1 => match self.lookup(&p.segments[0].text) {
                 Some(l) => Some(l.ty),
-                None => return self.skip(p.span, &format!("the name `{}` here", p.segments[0].text)),
+                None => match self.lw.constant(&p.segments[0].text) {
+                    Some(c) => Some(c?.1),
+                    None => return self.skip(p.span, &format!("the name `{}` here", p.segments[0].text)),
+                },
             },
             Expr::Call(c) => {
                 let sig = self.resolve_call(c)?;
@@ -658,7 +751,6 @@ impl FnCx<'_> {
     fn unsupported_expr<T>(&mut self, e: &Expr) -> R<T> {
         let what = match e {
             Expr::Literal(Literal::Float(_)) => "floating-point numbers",
-            Expr::Literal(Literal::Char(_)) => "`char`",
             Expr::Literal(Literal::Null) => "`null`",
             Expr::Path(_) | Expr::Field(_) => "fields, statics and qualified names",
             Expr::NewObject(_) | Expr::This(_) | Expr::Super(_) => "objects",
@@ -695,15 +787,28 @@ impl FnCx<'_> {
                 (self.b.konst(i.value), t)
             }
             Expr::Literal(Literal::Bool(v)) => (self.b.konst(*v as i64), JTy::Bool),
+            Expr::Literal(Literal::Char(c)) => (self.b.konst(*c as i64), JTy::Char),
             Expr::Literal(Literal::String(s)) => {
                 let d = self.msg(s);
                 (self.b.data_addr(d), JTy::Str)
             }
             Expr::Path(p) if p.segments.len() == 1 => {
-                let Some(l) = self.lookup(&p.segments[0].text) else {
-                    return self.skip(p.span, &format!("the name `{}` here", p.segments[0].text));
-                };
-                (self.b.load(Ty::I64, l.addr), l.ty)
+                match self.lookup(&p.segments[0].text) {
+                    Some(l) => (self.b.load(Ty::I64, l.addr), l.ty),
+                    None => match self.lw.constant(&p.segments[0].text) {
+                        Some(c) => {
+                            let (v, t) = c?;
+                            match v {
+                                consts::CVal::Str(s) => {
+                                    let d = self.msg(&s);
+                                    (self.b.data_addr(d), t)
+                                }
+                                v => (self.b.konst(v.bits()), t),
+                            }
+                        }
+                        None => return self.skip(p.span, &format!("the name `{}` here", p.segments[0].text)),
+                    },
+                }
             }
             Expr::Call(c) => {
                 if self.print_call(e).is_some() {
@@ -738,13 +843,18 @@ impl FnCx<'_> {
                     }
                     let (l, _) = self.expr(&b.left, Some(t))?;
                     let (r, _) = self.expr(&b.right, Some(t))?;
+                    let signed = t.is_signed();
                     let op = match b.op {
                         BinaryOp::Eq => CmpOp::Eq,
                         BinaryOp::NotEq => CmpOp::Ne,
-                        BinaryOp::Lt => CmpOp::Lt,
-                        BinaryOp::Le => CmpOp::Le,
-                        BinaryOp::Gt => CmpOp::Gt,
-                        _ => CmpOp::Ge,
+                        BinaryOp::Lt if signed => CmpOp::Lt,
+                        BinaryOp::Le if signed => CmpOp::Le,
+                        BinaryOp::Gt if signed => CmpOp::Gt,
+                        BinaryOp::Ge if signed => CmpOp::Ge,
+                        BinaryOp::Lt => CmpOp::ULt,
+                        BinaryOp::Le => CmpOp::ULe,
+                        BinaryOp::Gt => CmpOp::UGt,
+                        _ => CmpOp::UGe,
                     };
                     (self.b.cmp(op, l, r), JTy::Bool)
                 }
@@ -761,12 +871,12 @@ impl FnCx<'_> {
             Expr::Unary(u) => {
                 let (a, t) = self.expr(&u.operand, want)?;
                 let r = match u.op {
-                    UnaryOp::Neg if t.is_int() => {
-                        let m = self.msg("attempt to negate with overflow");
+                    UnaryOp::Neg if t.is_int() && t.is_signed() => {
+                        let m = self.panic_msg("integer overflow in negation");
                         self.b.un(UnOp::Neg, t.lir(), a, Some(m))
                     }
                     UnaryOp::BitNot if t.is_int() => self.b.un(UnOp::BitNot, t.lir(), a, None),
-                    UnaryOp::Not if t == JTy::Bool => self.b.un(UnOp::Not, Ty::I8, a, None),
+                    UnaryOp::Not if t == JTy::Bool => self.b.un(UnOp::Not, Ty::U8, a, None),
                     _ => return self.skip(u.span, "this unary operator"),
                 };
                 (r, t)
@@ -796,16 +906,23 @@ impl FnCx<'_> {
                 // it does not fit one), so `(byte) 300` truncates.
                 let from = match (self.type_of(&c.value)?, &*c.value) {
                     (Some(t), _) => t,
-                    (None, Expr::Literal(Literal::Int(i))) if i32::try_from(i.value).is_err() => JTy::Long,
                     (None, _) => JTy::Int,
                 };
                 let (v, from) = self.expr(&c.value, Some(from))?;
-                if from == to {
-                    (v, to)
-                } else if from.is_int() && to.is_int() {
-                    (if to.bits() < from.bits() { self.b.trunc(to.lir(), v) } else { v }, to)
-                } else {
+                // Integer casts truncate or extend bit patterns, as Rust's
+                // `as`; a `char` converts to any integer, and from `ubyte`.
+                let allowed = from == to
+                    || (from.is_int() && to.is_int())
+                    || (from == JTy::Char && to.is_int())
+                    || (from == JTy::Bool && to.is_int())
+                    || (from == JTy::U8 && to == JTy::Char);
+                if !allowed {
                     return self.skip(c.span, &format!("casting `{}` to `{}`", from.name(), to.name()));
+                }
+                if from == to || to.bits() == 64 {
+                    (v, to)
+                } else {
+                    (self.b.trunc(to.lir(), v), to)
                 }
             }
             Expr::IncDec(i) => {
@@ -851,14 +968,14 @@ impl FnCx<'_> {
         if !t.is_int() {
             return self.skip(span, &format!("this operator on `{}`", t.name()));
         }
-        let checked = |cx: &mut Self, o: BinOp, text: &str| {
-            let m = cx.msg(text);
+        let checked = |cx: &mut Self, o: BinOp, what: &str| {
+            let m = cx.panic_msg(what);
             cx.b.bin(o, lt, l, r, Some(m))
         };
         Ok(match op {
-            BinaryOp::Add => checked(self, BinOp::Add, "attempt to add with overflow"),
-            BinaryOp::Sub => checked(self, BinOp::Sub, "attempt to subtract with overflow"),
-            BinaryOp::Mul => checked(self, BinOp::Mul, "attempt to multiply with overflow"),
+            BinaryOp::Add => checked(self, BinOp::Add, "integer overflow in addition"),
+            BinaryOp::Sub => checked(self, BinOp::Sub, "integer overflow in subtraction"),
+            BinaryOp::Mul => checked(self, BinOp::Mul, "integer overflow in multiplication"),
             BinaryOp::WrapAdd => self.b.bin(BinOp::Add, lt, l, r, None),
             BinaryOp::WrapSub => self.b.bin(BinOp::Sub, lt, l, r, None),
             BinaryOp::WrapMul => self.b.bin(BinOp::Mul, lt, l, r, None),
@@ -866,18 +983,18 @@ impl FnCx<'_> {
                 let div = op == BinaryOp::Div;
                 let zero = self.b.konst(0);
                 let is_zero = self.b.cmp(CmpOp::Eq, r, zero);
-                self.panic_if(
-                    is_zero,
-                    if div { "attempt to divide by zero" } else { "attempt to calculate the remainder with a divisor of zero" },
-                );
+                self.panic_if(is_zero, "/ by zero");
+                if !t.is_signed() {
+                    return Ok(self.b.bin(if div { BinOp::UDiv } else { BinOp::URem }, lt, l, r, None));
+                }
                 let min = self.b.konst(t.min());
                 let neg1 = self.b.konst(-1);
                 let a_min = self.b.cmp(CmpOp::Eq, l, min);
                 let b_neg = self.b.cmp(CmpOp::Eq, r, neg1);
-                let both = self.b.bin(BinOp::And, Ty::I8, a_min, b_neg, None);
+                let both = self.b.bin(BinOp::And, Ty::U8, a_min, b_neg, None);
                 self.panic_if(
                     both,
-                    if div { "attempt to divide with overflow" } else { "attempt to calculate the remainder with overflow" },
+                    if div { "integer overflow in division" } else { "integer overflow in remainder" },
                 );
                 self.b.bin(if div { BinOp::SDiv } else { BinOp::SRem }, lt, l, r, None)
             }
@@ -889,14 +1006,14 @@ impl FnCx<'_> {
                 let bad = self.b.cmp(CmpOp::UGe, r, bits);
                 self.panic_if(
                     bad,
-                    if op == BinaryOp::Shl { "attempt to shift left with overflow" } else { "attempt to shift right with overflow" },
+                    if op == BinaryOp::Shl { "integer overflow in left shift" } else { "integer overflow in right shift" },
                 );
-                self.b.bin(if op == BinaryOp::Shl { BinOp::Shl } else { BinOp::Sar }, lt, l, r, None)
+                self.b.bin(shift_op(op, t), lt, l, r, None)
             }
             BinaryOp::WrapShl | BinaryOp::WrapShr => {
                 let mask = self.b.konst(t.bits() - 1);
                 let amt = self.b.bin(BinOp::And, Ty::I64, r, mask, None);
-                self.b.bin(if op == BinaryOp::WrapShl { BinOp::Shl } else { BinOp::Sar }, lt, l, amt, None)
+                self.b.bin(shift_op(op, t), lt, l, amt, None)
             }
             _ => return self.skip(span, "this operator"),
         })
@@ -943,6 +1060,15 @@ impl FnCx<'_> {
                 Ok(exact.unwrap_or(&cands[0]).clone())
             }
         }
+    }
+}
+
+/// `<<` shifts left; `>>` is arithmetic on signed types, logical on unsigned.
+fn shift_op(op: BinaryOp, t: JTy) -> BinOp {
+    match op {
+        BinaryOp::Shl | BinaryOp::WrapShl => BinOp::Shl,
+        _ if t.is_signed() => BinOp::Sar,
+        _ => BinOp::Shr,
     }
 }
 

@@ -15,6 +15,7 @@ pub mod lower;
 
 use juxc_ast::CompilationUnit;
 use juxc_diagnostics::{code::Code, Diagnostic};
+use juxc_source::SourceFile;
 
 /// What one native compile produced.
 pub struct NativeOutput {
@@ -30,7 +31,7 @@ pub struct NativeOutput {
 /// Compile the user units `units[user_start..]` (earlier units are the
 /// standard library the front end loaded; phase 1 lowers none of it). On
 /// failure the diagnostics say why; each is an error.
-pub fn compile(units: &[CompilationUnit], user_start: usize) -> Result<NativeOutput, Vec<Diagnostic>> {
+pub fn compile(units: &[CompilationUnit], user_start: usize, sources: &[SourceFile]) -> Result<NativeOutput, Vec<Diagnostic>> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err(vec![Diagnostic::error(
             Code::E0909_NativeUnsupported,
@@ -38,7 +39,7 @@ pub fn compile(units: &[CompilationUnit], user_start: usize) -> Result<NativeOut
         )
         .with_help("build without `--backend native` on this host")]);
     }
-    let lowered = lower::lower_program(units, user_start);
+    let lowered = lower::lower_program(units, user_start, sources);
     if !lowered.diagnostics.is_empty() {
         return Err(lowered.diagnostics);
     }

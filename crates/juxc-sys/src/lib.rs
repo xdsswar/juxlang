@@ -12,6 +12,8 @@
 //! | `__jux_write(fd, ptr, len)` | write bytes to stdout (`fd` -11) or stderr (-12) |
 //! | `__jux_write_str(s)` | write a Jux string to stdout |
 //! | `__jux_write_i64(v)` | write a signed integer in decimal to stdout |
+//! | `__jux_write_u64(v)` | write an unsigned integer in decimal to stdout |
+//! | `__jux_write_char(c)` | write a `char` as UTF-8 to stdout |
 //! | `__jux_write_bool(b)` | write `true` / `false` to stdout |
 //! | `__jux_panic(msg)` | write `panic: <msg>` to stderr, exit 101 |
 //!
@@ -23,6 +25,8 @@ pub const START: &str = "__jux_start";
 pub const WRITE: &str = "__jux_write";
 pub const WRITE_STR: &str = "__jux_write_str";
 pub const WRITE_I64: &str = "__jux_write_i64";
+pub const WRITE_U64: &str = "__jux_write_u64";
+pub const WRITE_CHAR: &str = "__jux_write_char";
 pub const WRITE_BOOL: &str = "__jux_write_bool";
 pub const PANIC: &str = "__jux_panic";
 
@@ -49,7 +53,10 @@ pub fn add_shims(module: &mut Module, main: &str, main_returns: bool) {
     module.functions.push(start(main, main_returns));
     module.functions.push(write());
     module.functions.push(write_str());
-    module.functions.push(write_i64());
+    let minus = module.intern_str("-");
+    module.functions.push(write_i64(minus));
+    module.functions.push(write_u64());
+    module.functions.push(write_char());
     let (t, f) = (module.intern_str("true"), module.intern_str("false"));
     let mut b = FunctionBuilder::new(WRITE_BOOL, vec![Ty::I8], None);
     let (yes, no) = (b.new_block(), b.new_block());
@@ -122,56 +129,136 @@ fn write_str() -> juxc_lir::Function {
     b.finish()
 }
 
-/// Decimal digits right to left into a 24-byte stack buffer, then one write.
-/// Works on the magnitude as an unsigned value, so `i64::MIN` prints right.
-fn write_i64() -> juxc_lir::Function {
-    let mut b = FunctionBuilder::new(WRITE_I64, vec![Ty::I64], None);
+/// Decimal digits of an unsigned value, right to left into a 24-byte stack
+/// buffer, then one write.
+fn write_u64() -> juxc_lir::Function {
+    let mut b = FunctionBuilder::new(WRITE_U64, vec![Ty::U64], None);
     let v = b.param(0);
     let buf = b.alloca(24);
     let pos = b.alloca(8);
-    let mag = b.alloca(8);
+    let rest = b.alloca(8);
     let zero = b.konst(0);
     let ten = b.konst(10);
     let one = b.konst(1);
     let size = b.konst(24);
-    let neg = b.cmp(CmpOp::Lt, v, zero);
-    // mag = neg ? -v : v, without a branch: (v ^ m) - m with m = -neg.
-    let m = b.bin(BinOp::Sub, Ty::I64, zero, neg, None);
-    let x = b.bin(BinOp::Xor, Ty::I64, v, m, None);
-    let abs = b.bin(BinOp::Sub, Ty::I64, x, m, None);
-    b.store(Ty::I64, mag, abs);
-    b.store(Ty::I64, pos, size);
-    let (body, sign, done) = (b.new_block(), b.new_block(), b.new_block());
+    b.store(Ty::U64, rest, v);
+    b.store(Ty::U64, pos, size);
+    let (body, done) = (b.new_block(), b.new_block());
     b.switch_to(body);
-    let p0 = b.load(Ty::I64, pos);
-    let p = b.bin(BinOp::Sub, Ty::I64, p0, one, None);
-    b.store(Ty::I64, pos, p);
-    let u = b.load(Ty::I64, mag);
-    let d = b.bin(BinOp::URem, Ty::I64, u, ten, None);
+    let p0 = b.load(Ty::U64, pos);
+    let p = b.bin(BinOp::Sub, Ty::U64, p0, one, None);
+    b.store(Ty::U64, pos, p);
+    let u = b.load(Ty::U64, rest);
+    let d = b.bin(BinOp::URem, Ty::U64, u, ten, None);
     let zero_char = b.konst(b'0' as i64);
-    let c = b.bin(BinOp::Add, Ty::I64, d, zero_char, None);
+    let c = b.bin(BinOp::Add, Ty::U64, d, zero_char, None);
     let at = b.bin(BinOp::Add, Ty::Ptr, buf, p, None);
-    b.store(Ty::I8, at, c);
-    let q = b.bin(BinOp::UDiv, Ty::I64, u, ten, None);
-    b.store(Ty::I64, mag, q);
+    b.store(Ty::U8, at, c);
+    let q = b.bin(BinOp::UDiv, Ty::U64, u, ten, None);
+    b.store(Ty::U64, rest, q);
     let more = b.cmp(CmpOp::Ne, q, zero);
-    b.terminate(Term::Branch { cond: more, then: body, other: sign });
-    b.switch_to(sign);
-    let minus = b.new_block();
-    b.terminate(Term::Branch { cond: neg, then: minus, other: done });
-    b.switch_to(minus);
-    let p0 = b.load(Ty::I64, pos);
-    let p = b.bin(BinOp::Sub, Ty::I64, p0, one, None);
-    b.store(Ty::I64, pos, p);
-    let at = b.bin(BinOp::Add, Ty::Ptr, buf, p, None);
-    let dash = b.konst(b'-' as i64);
-    b.store(Ty::I8, at, dash);
+    b.terminate(Term::Branch { cond: more, then: body, other: done });
     b.switch_to(done);
-    let p = b.load(Ty::I64, pos);
+    let p = b.load(Ty::U64, pos);
     let start = b.bin(BinOp::Add, Ty::Ptr, buf, p, None);
-    let len = b.bin(BinOp::Sub, Ty::I64, size, p, None);
+    let len = b.bin(BinOp::Sub, Ty::U64, size, p, None);
     let out = b.konst(STDOUT);
     b.call(Callee::Func(WRITE.into()), vec![out, start, len], None);
+    b.terminate(Term::Ret(None));
+    b.finish()
+}
+
+/// A `-` for negative values, then the magnitude as unsigned, so `i64::MIN`
+/// prints right.
+fn write_i64(minus: juxc_lir::DataId) -> juxc_lir::Function {
+    let mut b = FunctionBuilder::new(WRITE_I64, vec![Ty::I64], None);
+    let v = b.param(0);
+    let zero = b.konst(0);
+    let neg = b.cmp(CmpOp::Lt, v, zero);
+    let (sign, digits) = (b.new_block(), b.new_block());
+    b.terminate(Term::Branch { cond: neg, then: sign, other: digits });
+    b.switch_to(sign);
+    let s = b.data_addr(minus);
+    b.call(Callee::Func(WRITE_STR.into()), vec![s], None);
+    b.switch_to(digits);
+    // magnitude = (v ^ m) - m with m = -neg: no branch.
+    let m = b.bin(BinOp::Sub, Ty::I64, zero, neg, None);
+    let x = b.bin(BinOp::Xor, Ty::I64, v, m, None);
+    let abs = b.bin(BinOp::Sub, Ty::U64, x, m, None);
+    b.call(Callee::Func(WRITE_U64.into()), vec![abs], None);
+    b.terminate(Term::Ret(None));
+    b.finish()
+}
+
+/// A `char` (a Unicode scalar value) as 1 to 4 UTF-8 bytes.
+fn write_char() -> juxc_lir::Function {
+    let mut b = FunctionBuilder::new(WRITE_CHAR, vec![Ty::U32], None);
+    let c = b.param(0);
+    let buf = b.alloca(8);
+    let len = b.alloca(8);
+    let k = |b: &mut FunctionBuilder, v: i64| b.konst(v);
+    // Continuation byte `0x80 | (c >> shift) & 0x3F` at buf[at].
+    let cont = |b: &mut FunctionBuilder, shift: i64, at: i64| {
+        let sh = b.konst(shift);
+        let x = b.bin(BinOp::Shr, Ty::U64, c, sh, None);
+        let mask = b.konst(0x3F);
+        let low = b.bin(BinOp::And, Ty::U64, x, mask, None);
+        let tag = b.konst(0x80);
+        let byte = b.bin(BinOp::Or, Ty::U64, low, tag, None);
+        let off = b.konst(at);
+        let addr = b.bin(BinOp::Add, Ty::Ptr, buf, off, None);
+        b.store(Ty::U8, addr, byte);
+    };
+    // Lead byte `prefix | (c >> shift)` at buf[0].
+    let lead = |b: &mut FunctionBuilder, prefix: i64, shift: i64| {
+        let sh = b.konst(shift);
+        let x = b.bin(BinOp::Shr, Ty::U64, c, sh, None);
+        let p = b.konst(prefix);
+        let byte = b.bin(BinOp::Or, Ty::U64, x, p, None);
+        b.store(Ty::U8, buf, byte);
+    };
+    let (one, not1, two, not2, three, four, out) =
+        (b.new_block(), b.new_block(), b.new_block(), b.new_block(), b.new_block(), b.new_block(), b.new_block());
+    let lim = k(&mut b, 0x80);
+    let lt = b.cmp(CmpOp::ULt, c, lim);
+    b.terminate(Term::Branch { cond: lt, then: one, other: not1 });
+    b.switch_to(one);
+    b.store(Ty::U8, buf, c);
+    let n = k(&mut b, 1);
+    b.store(Ty::U64, len, n);
+    b.terminate(Term::Jump(out));
+    b.switch_to(not1);
+    let lim = k(&mut b, 0x800);
+    let lt = b.cmp(CmpOp::ULt, c, lim);
+    b.terminate(Term::Branch { cond: lt, then: two, other: not2 });
+    b.switch_to(two);
+    lead(&mut b, 0xC0, 6);
+    cont(&mut b, 0, 1);
+    let n = k(&mut b, 2);
+    b.store(Ty::U64, len, n);
+    b.terminate(Term::Jump(out));
+    b.switch_to(not2);
+    let lim = k(&mut b, 0x10000);
+    let lt = b.cmp(CmpOp::ULt, c, lim);
+    b.terminate(Term::Branch { cond: lt, then: three, other: four });
+    b.switch_to(three);
+    lead(&mut b, 0xE0, 12);
+    cont(&mut b, 6, 1);
+    cont(&mut b, 0, 2);
+    let n = k(&mut b, 3);
+    b.store(Ty::U64, len, n);
+    b.terminate(Term::Jump(out));
+    b.switch_to(four);
+    lead(&mut b, 0xF0, 18);
+    cont(&mut b, 12, 1);
+    cont(&mut b, 6, 2);
+    cont(&mut b, 0, 3);
+    let n = k(&mut b, 4);
+    b.store(Ty::U64, len, n);
+    b.switch_to(out);
+    let l = b.load(Ty::U64, len);
+    let fd = k(&mut b, STDOUT);
+    b.call(Callee::Func(WRITE.into()), vec![fd, buf, l], None);
     b.terminate(Term::Ret(None));
     b.finish()
 }

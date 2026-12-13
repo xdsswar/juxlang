@@ -1,0 +1,57 @@
+// Native backend: the integer family, unsigned arithmetic and `char`.
+// `int`/`uint` are pointer-sized (64-bit on x86-64). The output matches the
+// default build exactly (bin/juxc/tests/native_backend.rs checks it).
+ulong collatz(ulong n) {
+    ulong steps = 0uL;
+    while (n != 1uL) {
+        if (n % 2uL == 0uL) { n = n / 2uL; } else { n = 3uL * n + 1uL; }
+        steps++;
+    }
+    return steps;
+}
+
+uint mix(uint a, uint b) { return (a ^ b) >> 1; }
+
+public void main() {
+    int big = 2147483647;
+    big = big + 1;
+    print($"int is 64-bit: ${big}");
+    ubyte b = (ubyte) 300;
+    print($"(ubyte)300 = ${b}");
+    byte sb = (byte) 200;
+    print($"(byte)200 = ${sb}");
+    ushort us = 65535us;
+    print($"ushort max = ${us}");
+    ulong u = 18446744073709551615uL;
+    print($"ulong max = ${u}");
+    ulong third = u / 3uL;
+    print($"ulong max / 3 = ${third}");
+    ulong top = u >> 60;
+    print($"ulong max >> 60 = ${top}");
+    uint m = mix(12u, 10u);
+    print($"uint mix = ${m}");
+    ulong steps = collatz(27uL);
+    print($"collatz(27) = ${steps}");
+    long neg = -1L;
+    ulong asU = (ulong) neg;
+    print($"(ulong)-1 = ${asU}");
+    u32 as32 = (u32) neg;
+    print($"(u32)-1 = ${as32}");
+    i32 small = -5;
+    i32 half = small >> 1;
+    print($"i32 -5 >> 1 = ${half}");
+    bool gt = 200ub > 100ub;
+    print($"200ub > 100ub = ${gt}");
+    char c = 'J';
+    int code = (int) c;
+    print($"char ${c} is ${code}");
+    char e = 'é';
+    char g = '€';
+    char z = '😀';
+    print($"utf8: ${e}${g}${z}");
+    bool lt = 'a' < 'b';
+    print($"('a' < 'b') = ${lt}");
+    print((char) 65ub);
+    int one = (int) true;
+    print($"bool as int ${one}");
+}

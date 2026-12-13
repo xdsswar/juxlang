@@ -608,7 +608,7 @@ pub fn compile_native_cfg(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts) -> Nati
     if a.has_errors {
         return NativeCompileResult { output: None, diagnostics: a.diagnostics, sources: a.sources };
     }
-    let output = match juxc_native::compile(&a.units, a.user_start) {
+    let output = match juxc_native::compile(&a.units, a.user_start, &a.sources) {
         Ok(out) => Some(out),
         Err(diags) => {
             a.diagnostics.extend(diags);

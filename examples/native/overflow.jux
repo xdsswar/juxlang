@@ -1,7 +1,7 @@
 // Overflow stops the program, as in every Jux build: exit code 101 and
 // `panic: attempt to add with overflow` on stderr.
 public void main() {
-    int y = 2147483647;
+    int y = 9223372036854775807;
     print("before");
     y = y + 1;
     print("never printed");

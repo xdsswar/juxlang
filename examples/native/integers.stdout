@@ -1,0 +1,18 @@
+int is 64-bit: 2147483648
+(ubyte)300 = 44
+(byte)200 = -56
+ushort max = 65535
+ulong max = 18446744073709551615
+ulong max / 3 = 6148914691236517205
+ulong max >> 60 = 15
+uint mix = 3
+collatz(27) = 111
+(ulong)-1 = 18446744073709551615
+(u32)-1 = 4294967295
+i32 -5 >> 1 = -3
+200ub > 100ub = true
+char J is 74
+utf8: é€😀
+('a' < 'b') = true
+A
+bool as int 1

@@ -37,7 +37,7 @@ public void main() {
     print($"min long = ${big}");
     byte b = (byte) 300;
     print($"(byte)300 = ${b}");
-    int w = 2147483647 +% 1;
+    int w = 9223372036854775807 +% 1;
     print($"wrap = ${w}");
     print(-17 / 5);
     print(-17 % 5);

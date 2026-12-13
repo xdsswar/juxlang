@@ -51,20 +51,42 @@ Phase 1 compiles programs made of **top-level functions** using:
 
 | Area | Supported |
 |---|---|
-| Types | `byte`, `short`, `int`, `long`, `bool` (also spelled `boolean`), `String` (literals only) |
+| Types | signed `byte`, `short`, `i32`, `long`, `int` (and `i8 i16 i64`); unsigned `ubyte`, `ushort`, `u32`, `ulong`, `uint` (and `u8 u16 u64`); `char`; `bool` (also spelled `boolean`); `String` (literals only) |
+| Constants | top-level `const` / `final`, typed or inferred, of any type above, defined in terms of each other in any order |
 | Functions | top-level, any number of parameters, overloads by parameter type, recursion, `void main()` or `int main()` (exit code) |
 | Locals | typed and `var` declarations, `final`, assignment, `+= -= *= /= %= &= \|= ^= <<= >>=`, `++`/`--` prefix and postfix |
-| Expressions | integer, bool and string literals (`L`, `b`, `s` suffixes), `+ - * / %`, `+% -% *% <<% >>%`, `& \| ^ ~ << >>`, `== != < <= > >=`, `&& \|\| !` (short-circuit), `?:`, integer casts, calls |
+| Expressions | integer, `char`, bool and string literals (`L b s u ub us uL` suffixes), `+ - * / %`, `+% -% *% <<% >>%`, `& \| ^ ~ << >>`, `== != < <= > >=`, `&& \|\| !` (short-circuit), `?:`, integer casts, calls |
 | Statements | `if`/`else if`/`else`, `while`, `do`/`while`, C-style `for`, `break`/`continue` with or without labels, `return`, blocks, `unsafe { }` |
-| Output | `print(x)` of an integer, `bool`, or `String`; string interpolation (`$x`, `${expr}`) and `+` concatenation inside `print` |
+| Output | `print(x)` of an integer, `char` (as UTF-8), `bool`, or `String`; string interpolation (`$x`, `${expr}`) and `+` concatenation inside `print` |
+
+**`int` and `uint` are pointer-sized**, as Jux defines them (they are
+`isize`/`usize` in the Rust backend): 64 bits on x86-64, 32 bits on a 32-bit
+chip. Use `i32`/`u32` for a fixed 32 bits. They stay distinct from `long` for
+overloading even where the width is the same.
 
 **Integer semantics** are Jux's: `+ - *` and unary `-` stop the program on
-overflow; `/` and `%` stop it on a zero divisor and on `MIN / -1`; `<<` and
-`>>` stop it when the shift amount is outside the type's width; the
-`+% -% *% <<% >>%` family wraps. A stopped program writes
-`panic: <message>` to stderr and exits with code 101, with the same messages
-Rust uses (`attempt to add with overflow`, `attempt to divide by zero`, ...).
-When operands differ in width, the narrower is widened to the wider type.
+overflow (unsigned too: `0u - 1u` stops); `/` and `%` stop it on a zero
+divisor and, signed, on `MIN / -1`; `<<` and `>>` stop it when the shift
+amount is outside the type's width; `>>` is arithmetic on signed types and
+logical on unsigned ones; comparisons follow the signedness; the
+`+% -% *% <<% >>%` family wraps. Casts between integer types truncate or
+extend the bit pattern (`(ubyte) 300` is 44, `(ulong) -1L` is
+18446744073709551615); `char` and `bool` cast to any integer, `ubyte` to
+`char`. When operands differ in width, the narrower is widened to the wider
+type.
+
+**Panics read exactly as in the default build:** the program writes
+`panic: <what happened>` and `    at <file>:<line>:<col>` (the statement) to
+stderr and exits with code 101, e.g. `panic: integer overflow in addition`,
+`panic: / by zero`. The location is baked into the message at compile time;
+no line table ships in the executable.
+
+**Constants cost nothing at run time.** Each is folded once at compile time
+by the rules above (an out-of-range value, a zero divisor, an over-wide
+shift or a cycle is reported at the constant). A use is one immediate load
+or a string datum; inside `print` the value joins the literal text, so
+`print($"limit ${LIMIT}")` writes one literal. A local of the same name
+shadows the constant.
 
 **Printing allocates nothing.** `print($"x = ${x}")` and `print("a" + n)` are
 written piece by piece: literal pieces are merged at compile time, values are
@@ -190,7 +212,9 @@ RVA next    .rdata  (INITIALIZED_DATA | READ): data, then the import address
 | `__jux_start` | entry point: calls `main`, exits with its result or 0 | `ExitProcess` |
 | `__jux_write(fd, ptr, len)` | write bytes to stdout (-11) or stderr (-12) | `GetStdHandle`, `WriteFile` |
 | `__jux_write_str(s)` | write a Jux string | |
-| `__jux_write_i64(v)` | decimal digits into a 24-byte stack buffer, one write | |
+| `__jux_write_u64(v)` | decimal digits into a 24-byte stack buffer, one write | |
+| `__jux_write_i64(v)` | `-` when negative, then the magnitude through `__jux_write_u64` | |
+| `__jux_write_char(c)` | a `char` as 1 to 4 UTF-8 bytes | |
 | `__jux_write_bool(b)` | `true` / `false` | |
 | `__jux_panic(msg)` | `panic: <msg>\n` to stderr, exit 101 | `ExitProcess` |
 
@@ -222,13 +246,20 @@ memory is the figure the program controls. `examples/native/basics.jux`
 - Unit tests in each crate: LIR building, verification and pruning; byte-exact
   instruction encodings; frame layout; PE layout and import resolution; a PE
   written by `juxc-link` that runs and exits 0.
-- `bin/juxc/tests/native_backend.rs`: compiles and runs `examples/native/`
-  programs and checks their stdout, stderr and exit code, the hello world
-  size bound (≤ 2,048 bytes), the panics, and `E0909` reporting.
+- `bin/juxc/tests/native_backend.rs`: **parity tests.** Each
+  `examples/native/<name>.jux` is compiled natively, run, and compared with
+  golden files recorded from the default (Rust) backend: `<name>.stdout`,
+  `<name>.stderr`, and the exit code. Matching them byte for byte is the
+  definition of "the native backend gives Jux's semantics". Also: the hello
+  world size bound (≤ 2,048 bytes), a division-by-zero panic site, and
+  `E0909` reporting.
 
 ## 10. Next: phase 2
 
-Classes, records, enums, structs and `match` through a HIR layer
+Done so far: the full integer family (unsigned types, pointer-sized `int`),
+`char`, Jux's exact panic wording with source locations, and top-level
+constants (all in this document). Module-level mutable state is class
+`static` fields in Jux, so it comes with classes. Remaining: classes, records, enums, structs and `match` through a HIR layer
 (`juxc-hir`, Rux `Ir/Hir`), ownership drops and reference counting
 (`JUX-NATIVE-BACKEND-STUDY.md` §6), the `pointer<T>` syntax, register
 allocation, and mem2reg.
