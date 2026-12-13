@@ -1,0 +1,21 @@
+a=Vec2(x: 3, y: 4) b=Vec2(x: 30, y: 4)
+after bump a=Vec2(x: 3, y: 4) c=Vec2(x: 103, y: 4)
+Vec2(x: 4, y: 5)
+Vec2(x: 28, y: 50)
+Vec2(x: 8, y: 15)
+41
+true
+true
+Particle(pos: Vec2(x: 3, y: 6), vel: Vec2(x: 1, y: 2), name: dust, steps: 3)
+Vec2(x: 10, y: 6) Vec2(x: 0, y: 1) 3
+3 4
+Range(lo: 2, hi: 9) width=7 has5=true lo=2
+Range(lo: 4, hi: 5)
+Range(lo: 0, hi: 10)
+55
+Tagged(label: pick, mark: x, span: Range(lo: 2, hi: 9))
+true
+false
+Vec2(x: 4, y: 5)
+true
+false

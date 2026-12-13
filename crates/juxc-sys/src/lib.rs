@@ -14,6 +14,7 @@
 //! | `__jux_write_i64(v)` | write a signed integer in decimal to stdout |
 //! | `__jux_write_u64(v)` | write an unsigned integer in decimal to stdout |
 //! | `__jux_write_char(c)` | write a `char` as UTF-8 to stdout |
+//! | `__jux_str_eq(a, b)` | two strings hold the same bytes |
 //! | `__jux_write_bool(b)` | write `true` / `false` to stdout |
 //! | `__jux_panic(msg)` | write `panic: <msg>` to stderr, exit 101 |
 //!
@@ -27,6 +28,7 @@ pub const WRITE_STR: &str = "__jux_write_str";
 pub const WRITE_I64: &str = "__jux_write_i64";
 pub const WRITE_U64: &str = "__jux_write_u64";
 pub const WRITE_CHAR: &str = "__jux_write_char";
+pub const STR_EQ: &str = "__jux_str_eq";
 pub const WRITE_BOOL: &str = "__jux_write_bool";
 pub const PANIC: &str = "__jux_panic";
 
@@ -57,6 +59,7 @@ pub fn add_shims(module: &mut Module, main: &str, main_returns: bool) {
     module.functions.push(write_i64(minus));
     module.functions.push(write_u64());
     module.functions.push(write_char());
+    module.functions.push(str_eq());
     let (t, f) = (module.intern_str("true"), module.intern_str("false"));
     let mut b = FunctionBuilder::new(WRITE_BOOL, vec![Ty::I8], None);
     let (yes, no) = (b.new_block(), b.new_block());
@@ -187,6 +190,46 @@ fn write_i64(minus: juxc_lir::DataId) -> juxc_lir::Function {
     let abs = b.bin(BinOp::Sub, Ty::U64, x, m, None);
     b.call(Callee::Func(WRITE_U64.into()), vec![abs], None);
     b.terminate(Term::Ret(None));
+    b.finish()
+}
+
+/// Same length, then the same bytes. The same datum is equal at once.
+fn str_eq() -> juxc_lir::Function {
+    let mut b = FunctionBuilder::new(STR_EQ, vec![Ty::Ptr, Ty::Ptr], Some(Ty::U8));
+    let (x, y) = (b.param(0), b.param(1));
+    let (yes, no) = (b.new_block(), b.new_block());
+    let (len_check, start, head, body) = (b.new_block(), b.new_block(), b.new_block(), b.new_block());
+    let same = b.cmp(CmpOp::Eq, x, y);
+    b.terminate(Term::Branch { cond: same, then: yes, other: len_check });
+    b.switch_to(len_check);
+    let (lx, ly) = (b.load(Ty::U64, x), b.load(Ty::U64, y));
+    let eq_len = b.cmp(CmpOp::Eq, lx, ly);
+    b.terminate(Term::Branch { cond: eq_len, then: start, other: no });
+    b.switch_to(start);
+    let i = b.alloca(8);
+    let zero = b.konst(0);
+    b.store(Ty::U64, i, zero);
+    b.terminate(Term::Jump(head));
+    b.switch_to(head);
+    let k = b.load(Ty::U64, i);
+    let more = b.cmp(CmpOp::ULt, k, lx);
+    b.terminate(Term::Branch { cond: more, then: body, other: yes });
+    b.switch_to(body);
+    let header = b.konst(juxc_lir::STRING_HEADER);
+    let off = b.bin(BinOp::Add, Ty::U64, k, header, None);
+    let (ax, ay) = (b.bin(BinOp::Add, Ty::Ptr, x, off, None), b.bin(BinOp::Add, Ty::Ptr, y, off, None));
+    let (cx, cy) = (b.load(Ty::U8, ax), b.load(Ty::U8, ay));
+    let one = b.konst(1);
+    let next = b.bin(BinOp::Add, Ty::U64, k, one, None);
+    b.store(Ty::U64, i, next);
+    let eq = b.cmp(CmpOp::Eq, cx, cy);
+    b.terminate(Term::Branch { cond: eq, then: head, other: no });
+    b.switch_to(yes);
+    let t = b.konst(1);
+    b.terminate(Term::Ret(Some(t)));
+    b.switch_to(no);
+    let f = b.konst(0);
+    b.terminate(Term::Ret(Some(f)));
     b.finish()
 }
 

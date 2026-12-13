@@ -56,8 +56,9 @@ Phase 1 compiles programs made of **top-level functions** using:
 | Functions | top-level, any number of parameters, overloads by parameter type, recursion, `void main()` or `int main()` (exit code) |
 | Locals | typed and `var` declarations, `final`, assignment, `+= -= *= /= %= &= \|= ^= <<= >>=`, `++`/`--` prefix and postfix |
 | Expressions | integer, `char`, bool and string literals (`L b s u ub us uL` suffixes), `+ - * / %`, `+% -% *% <<% >>%`, `& \| ^ ~ << >>`, `== != < <= > >=`, `&& \|\| !` (short-circuit), `?:`, integer casts, calls |
+| Structs and records | fields of any type above or another struct or record (nested by value), methods (instance and `static`, overloads, calling each other by bare name), struct constructors with field initializers and `this(...)`, struct construction from all fields in order, record canonical, compact and additional constructors, `record.with(field: value)`, `==`/`!=`, `print`, `@layout(c)` |
 | Statements | `if`/`else if`/`else`, `while`, `do`/`while`, C-style `for`, `break`/`continue` with or without labels, `return`, blocks, `unsafe { }` |
-| Output | `print(x)` of an integer, `char` (as UTF-8), `bool`, or `String`; string interpolation (`$x`, `${expr}`) and `+` concatenation inside `print` |
+| Output | `print(x)` of an integer, `char` (as UTF-8), `bool`, `String`, struct or record; string interpolation (`$x`, `${expr}`) and `+` concatenation inside `print` |
 
 **`int` and `uint` are pointer-sized**, as Jux defines them (they are
 `isize`/`usize` in the Rust backend): 64 bits on x86-64, 32 bits on a 32-bit
@@ -87,6 +88,17 @@ shift or a cycle is reported at the constant). A use is one immediate load
 or a string datum; inside `print` the value joins the literal text, so
 `print($"limit ${LIMIT}")` writes one literal. A local of the same name
 shadows the constant.
+
+**Structs and records are values**, as the language defines them:
+assignment, passing and returning copy; a method changes the value it is
+called on (`c.bump()`, `h.c.bump()`); `==` compares field by field (strings
+by content); `print` writes `Name(field: value, ...)`. A value lives in
+memory and a register carries its address; whatever keeps a value copies
+it. A call passes the address of a fresh copy and returns through storage
+the caller provides (the Microsoft x64 aggregate convention). Fields are in
+declaration order at natural alignment, which is C layout, so `@layout(c)`
+costs nothing extra. Printing and `==` are generated once per type, only
+when used. String `==` compares length and bytes (`__jux_str_eq`).
 
 **Printing allocates nothing.** `print($"x = ${x}")` and `print("a" + n)` are
 written piece by piece: literal pieces are merged at compile time, values are
@@ -215,6 +227,7 @@ RVA next    .rdata  (INITIALIZED_DATA | READ): data, then the import address
 | `__jux_write_u64(v)` | decimal digits into a 24-byte stack buffer, one write | |
 | `__jux_write_i64(v)` | `-` when negative, then the magnitude through `__jux_write_u64` | |
 | `__jux_write_char(c)` | a `char` as 1 to 4 UTF-8 bytes | |
+| `__jux_str_eq(a, b)` | same length and bytes (same datum: equal at once) | |
 | `__jux_write_bool(b)` | `true` / `false` | |
 | `__jux_panic(msg)` | `panic: <msg>\n` to stderr, exit 101 | `ExitProcess` |
 
@@ -258,8 +271,9 @@ memory is the figure the program controls. `examples/native/basics.jux`
 
 Done so far: the full integer family (unsigned types, pointer-sized `int`),
 `char`, Jux's exact panic wording with source locations, and top-level
-constants (all in this document). Module-level mutable state is class
-`static` fields in Jux, so it comes with classes. Remaining: classes, records, enums, structs and `match` through a HIR layer
+constants, and structs and records (all in this document). Module-level
+mutable state is class `static` fields in Jux, so it comes with classes.
+Remaining: classes, records, enums, structs and `match` through a HIR layer
 (`juxc-hir`, Rux `Ir/Hir`), ownership drops and reference counting
 (`JUX-NATIVE-BACKEND-STUDY.md` §6), the `pointer<T>` syntax, register
 allocation, and mem2reg.

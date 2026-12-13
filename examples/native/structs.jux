@@ -1,0 +1,97 @@
+// Native backend: structs and records are values. Assignment, passing and
+// returning copy; methods change the value they are called on; `==`
+// compares fields; `print` writes `Name(field: value, ...)`.
+
+@layout(c)
+struct Vec2 {
+    int x;
+    int y;
+
+    static Vec2 zero() { return new Vec2(0, 0); }
+    Vec2 plus(Vec2 o) { return new Vec2(x + o.x, y + o.y); }
+    Vec2 scaled(int k) { return new Vec2(x * k, y * k); }
+    Vec2 scaled(int kx, int ky) { return new Vec2(x * kx, y * ky); }
+    int dot(Vec2 o) { return x * o.x + y * o.y; }
+    void moveBy(int dx, int dy) { x += dx; this.y = this.y + dy; }
+    int lengthSquared() { return dot(scaled(1)); }
+}
+
+struct Particle {
+    Vec2 pos;
+    Vec2 vel;
+    String name = "p";
+    int steps = 0;
+
+    Particle(String n, Vec2 start) {
+        name = n;
+        pos = start;
+        vel = new Vec2(1, 2);
+    }
+
+    void step() {
+        pos = pos.plus(vel);
+        steps++;
+    }
+}
+
+record Range(int lo, int hi) {
+    Range {
+        if (lo > hi) { int t = lo; lo = hi; hi = t; }
+    }
+    Range(int single) { this(single, single + 1); }
+    int width() { return hi - lo; }
+    bool contains(int v) { return v >= lo && v < hi; }
+    static Range unit() { return new Range(0, 1); }
+}
+
+record Tagged(String label, char mark, Range span) {}
+
+Vec2 bump(Vec2 v) {
+    v.x = v.x + 100;
+    return v;
+}
+
+int sumTo(Range r) {
+    if (r.width() == 0) { return 0; }
+    return r.lo + sumTo(new Range(r.lo + 1, r.hi));
+}
+
+public void main() {
+    var a = new Vec2(3, 4);
+    var b = a;
+    b.x = 30;
+    print($"a=${a} b=${b}");
+    var c = bump(a);
+    print($"after bump a=${a} c=${c}");
+    a.moveBy(1, 1);
+    print(a);
+    print(a.plus(new Vec2(10, 20)).scaled(2));
+    print(a.scaled(2, 3));
+    print(a.lengthSquared());
+    print(Vec2.zero() == new Vec2(0, 0));
+    print(a != b);
+
+    var p = new Particle("dust", new Vec2(0, 0));
+    for (int i = 0; i < 3; i++) { p.step(); }
+    print(p);
+    p.pos.x += 7;
+    p.vel.moveBy(-1, -1);
+    print($"${p.pos} ${p.vel} ${p.steps}");
+    Particle q = p;
+    q.step();
+    print($"${p.steps} ${q.steps}");
+
+    var r = new Range(9, 2);
+    print($"${r} width=${r.width()} has5=${r.contains(5)} lo=${r.lo}");
+    print(new Range(4));
+    print(Range.unit().with(hi: 10));
+    print(sumTo(new Range(1, 11)));
+    var t = new Tagged("pick", 'x', r);
+    print(t);
+    print(t == new Tagged("pick", 'x', new Range(2, 9)));
+    print(t == new Tagged("pick!", 'x', new Range(2, 9)));
+    Vec2 pick = r.width() > 3 ? a : b;
+    print(pick);
+    print("abc" == "abc");
+    print("abc" == "abd");
+}

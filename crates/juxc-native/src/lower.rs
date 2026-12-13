@@ -12,6 +12,7 @@
 //! <<% >>%` family wraps. A narrower operand is widened to the wider type of
 //! the two, which is free because every register holds a sign-extended value.
 
+mod aggs;
 mod consts;
 
 use std::collections::HashMap;
@@ -46,6 +47,9 @@ pub enum JTy {
     Bool,
     Char,
     Str,
+    /// A struct or record value, by index into the program's aggregate
+    /// table. Held in memory; a register carries its address.
+    Agg(u16),
 }
 
 impl JTy {
@@ -60,12 +64,19 @@ impl JTy {
             // Pointer width of the target (x86-64).
             JTy::I64 | JTy::Int => Ty::I64,
             JTy::U64 | JTy::UInt => Ty::U64,
-            JTy::Str => Ty::Ptr,
+            JTy::Str | JTy::Agg(_) => Ty::Ptr,
         }
     }
 
     fn is_int(self) -> bool {
-        !matches!(self, JTy::Bool | JTy::Char | JTy::Str)
+        !matches!(self, JTy::Bool | JTy::Char | JTy::Str | JTy::Agg(_))
+    }
+
+    fn agg(self) -> Option<u16> {
+        match self {
+            JTy::Agg(id) => Some(id),
+            _ => None,
+        }
     }
 
     fn is_signed(self) -> bool {
@@ -86,7 +97,10 @@ impl JTy {
     }
 
     /// Symbol code for overloads; unique per type.
-    fn code(self) -> &'static str {
+    fn code(self) -> String {
+        if let JTy::Agg(id) = self {
+            return format!("A{id}_");
+        }
         match self {
             JTy::I8 => "b",
             JTy::U8 => "B",
@@ -101,7 +115,9 @@ impl JTy {
             JTy::Bool => "z",
             JTy::Char => "c",
             JTy::Str => "T",
+            JTy::Agg(_) => unreachable!(),
         }
+        .to_string()
     }
 
     fn name(self) -> &'static str {
@@ -119,6 +135,7 @@ impl JTy {
             JTy::Bool => "bool",
             JTy::Char => "char",
             JTy::Str => "String",
+            JTy::Agg(_) => "struct",
         }
     }
 
@@ -156,6 +173,29 @@ struct Sig {
     symbol: String,
     params: Vec<JTy>,
     ret: Option<JTy>,
+    /// A method or constructor: takes the receiver's address first.
+    this: bool,
+}
+
+impl Sig {
+    /// Machine parameters: the result's address when it returns a struct or
+    /// record (the caller provides the storage), the receiver, then the
+    /// declared parameters (a struct or record by the address of a copy).
+    fn lir_params(&self) -> Vec<Ty> {
+        let mut v = Vec::new();
+        if self.ret.and_then(JTy::agg).is_some() {
+            v.push(Ty::Ptr);
+        }
+        if self.this {
+            v.push(Ty::Ptr);
+        }
+        v.extend(self.params.iter().map(|p| p.lir()));
+        v
+    }
+
+    fn lir_ret(&self) -> Option<Ty> {
+        self.ret.filter(|r| r.agg().is_none()).map(JTy::lir)
+    }
 }
 
 /// Unsupported construct: already reported, unwind to the function.
@@ -171,29 +211,49 @@ pub struct Lowered {
 /// `juxc-sys` shims. `sources` (same order as `units`) name the place a
 /// panic reports. Diagnostics, if any, are `E0909` errors.
 pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, sources: &'s [SourceFile]) -> Lowered {
-    let mut lw =
-        Lowerer { module: juxc_sys::new_module(), fns: HashMap::new(), consts: HashMap::new(), diags: Vec::new(), sources };
+    let mut lw = Lowerer {
+        module: juxc_sys::new_module(),
+        fns: HashMap::new(),
+        consts: HashMap::new(),
+        aggs: Vec::new(),
+        agg_ids: HashMap::new(),
+        diags: Vec::new(),
+        sources,
+    };
     let user: Vec<&CompilationUnit> = units[user_start.min(units.len())..].iter().filter(|u| !u.is_external).collect();
 
-    // Signatures first, so calls resolve in any order.
+    // Structs and records first: their names are types everywhere else.
+    for unit in &user {
+        for item in &unit.items {
+            match item {
+                TopLevelDecl::Class(d) if d.is_struct => lw.declare_struct(d),
+                TopLevelDecl::Record(d) => lw.declare_record(d),
+                TopLevelDecl::Const(d) => {
+                    lw.consts.insert(d.name.text.clone(), ConstState::Pending(d));
+                }
+                _ => {}
+            }
+        }
+    }
+    lw.layout_all();
+
+    // Signatures next, so calls resolve in any order.
     let mut bodies: Vec<(&FnDecl, Sig)> = Vec::new();
     for unit in &user {
         for item in &unit.items {
             match item {
                 TopLevelDecl::Function(f) => {
-                    if let Ok(sig) = lw.signature(f) {
+                    if let Ok(sig) = lw.signature(f, "jux", false) {
                         bodies.push((f, sig));
                     }
                 }
+                TopLevelDecl::Class(d) if d.is_struct => {}
+                TopLevelDecl::Record(_) | TopLevelDecl::Const(_) => {}
                 TopLevelDecl::Class(d) => lw.unsupported(d.span, "classes"),
                 TopLevelDecl::Enum(d) => lw.unsupported(d.span, "enums"),
-                TopLevelDecl::Record(d) => lw.unsupported(d.span, "records"),
                 TopLevelDecl::Interface(d) => lw.unsupported(d.span, "interfaces"),
                 TopLevelDecl::Annotation(d) => lw.unsupported(d.span, "annotation types"),
                 TopLevelDecl::TypeAlias(d) => lw.unsupported(d.span, "type aliases"),
-                TopLevelDecl::Const(d) => {
-                    lw.consts.insert(d.name.text.clone(), ConstState::Pending(d));
-                }
                 TopLevelDecl::ExternBlock(d) => lw.unsupported(d.span, "`@extern` blocks"),
             }
         }
@@ -210,6 +270,7 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
         }
         lw.fns.entry(f.name.text.clone()).or_default().push(sig.clone());
     }
+    let members = lw.member_signatures();
 
     // Fold every constant, so a bad one is reported even when unused.
     let names: Vec<String> = lw.consts.keys().cloned().collect();
@@ -219,8 +280,10 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
 
     let main = lw.fns.get("main").and_then(|v| v.iter().find(|s| s.params.is_empty())).cloned();
     for (f, sig) in &bodies {
-        lw.function(f, sig);
+        let params: Vec<(String, JTy)> = f.params.iter().map(|p| p.name.text.clone()).zip(sig.params.iter().copied()).collect();
+        lw.lower_body(sig, &params, None, Body::Plain(f.body.as_ref().expect("checked in signature")));
     }
+    lw.lower_members(members);
     match main {
         Some(m) => juxc_sys::add_shims(&mut lw.module, &m.symbol, m.ret.is_some()),
         None => {
@@ -235,10 +298,25 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
     Lowered { module: lw.module, diagnostics: lw.diags }
 }
 
+/// What a function body is, beyond its statements.
+enum Body<'a> {
+    /// A function or method.
+    Plain(&'a Block),
+    /// A struct constructor: fields take their initial values first.
+    StructCtor(&'a Block),
+    /// A record's canonical constructor, with its compact body if any: the
+    /// parameters (possibly reassigned) are stored into the fields last.
+    RecordCanonical(Option<&'a Block>),
+    /// A record's additional constructor (begins with `this(...)`).
+    RecordExtra(&'a Block),
+}
+
 struct Lowerer<'s> {
     module: Module,
     fns: HashMap<String, Vec<Sig>>,
     consts: HashMap<String, ConstState<'s>>,
+    aggs: Vec<aggs::Agg<'s>>,
+    agg_ids: HashMap<String, u16>,
     diags: Vec<Diagnostic>,
     sources: &'s [SourceFile],
 }
@@ -261,7 +339,8 @@ impl Lowerer<'_> {
             && t.ptr_depth == 0
             && t.name.segments.len() == 1;
         let name = t.name.segments.last().map(|s| s.text.as_str()).unwrap_or("");
-        match JTy::from_name(name).filter(|_| plain) {
+        let found = JTy::from_name(name).or_else(|| self.agg_ids.get(name).map(|&id| JTy::Agg(id)));
+        match found.filter(|_| plain) {
             Some(jt) => Ok(jt),
             None => {
                 self.unsupported(t.span, &format!("the type `{}`", type_text(t)));
@@ -270,7 +349,8 @@ impl Lowerer<'_> {
         }
     }
 
-    fn signature(&mut self, f: &FnDecl) -> R<Sig> {
+    /// The signature of `f`, named `<prefix>$<name>`; `this` for a method.
+    fn signature(&mut self, f: &FnDecl, prefix: &str, this: bool) -> R<Sig> {
         if f.body.is_none() {
             self.unsupported(f.span, "functions without a body");
             return Err(Skip);
@@ -299,20 +379,67 @@ impl Lowerer<'_> {
                 return Err(Skip);
             }
         };
-        Ok(Sig { symbol: format!("jux${}", f.name.text), params, ret })
+        Ok(Sig { symbol: format!("{prefix}${}", f.name.text), params, ret, this })
     }
 
-    fn function(&mut self, f: &FnDecl, sig: &Sig) {
-        let b = FunctionBuilder::new(&sig.symbol, sig.params.iter().map(|p| p.lir()).collect(), sig.ret.map(JTy::lir));
-        let mut cx = FnCx { lw: self, b, scopes: vec![HashMap::new()], loops: Vec::new(), ret: sig.ret, hint: f.span };
-        for (i, p) in f.params.iter().enumerate() {
-            let slot = cx.b.alloca(8);
-            let v = cx.b.param(i);
-            cx.b.store(Ty::I64, slot, v);
-            cx.scopes[0].insert(p.name.text.clone(), Local { addr: slot, ty: sig.params[i] });
+    /// Lower one body into a function named by `sig`. `agg` is the struct or
+    /// record a method or constructor belongs to.
+    fn lower_body(&mut self, sig: &Sig, params: &[(String, JTy)], agg: Option<u16>, body: Body) {
+        let b = FunctionBuilder::new(&sig.symbol, sig.lir_params(), sig.lir_ret());
+        let hint = Span::DUMMY;
+        let mut cx = FnCx {
+            lw: self,
+            b,
+            scopes: vec![HashMap::new()],
+            loops: Vec::new(),
+            ret: sig.ret,
+            hint,
+            sret: None,
+            this: None,
+            agg,
+        };
+        let mut at = 0;
+        if sig.ret.and_then(JTy::agg).is_some() {
+            cx.sret = Some(cx.b.param(0));
+            at = 1;
         }
-        let body = f.body.as_ref().expect("checked in signature");
-        if cx.block(body).is_ok() {
+        if sig.this {
+            cx.this = Some(cx.b.param(at));
+            at += 1;
+        }
+        for (i, (name, ty)) in params.iter().enumerate() {
+            let v = cx.b.param(at + i);
+            let local = if ty.agg().is_some() {
+                // The caller passed the address of its own copy.
+                Local { addr: v, ty: *ty }
+            } else {
+                let slot = cx.b.alloca(8);
+                cx.b.store(Ty::I64, slot, v);
+                Local { addr: slot, ty: *ty }
+            };
+            cx.scopes[0].insert(name.clone(), local);
+        }
+        let ok = (|| -> R<()> {
+            match body {
+                Body::Plain(b) => cx.block(b),
+                Body::StructCtor(b) => {
+                    cx.init_fields()?;
+                    cx.block(b)
+                }
+                Body::RecordExtra(b) => cx.block(b),
+                Body::RecordCanonical(compact) => {
+                    if let Some(b) = compact {
+                        cx.block(b)?;
+                    }
+                    if cx.b.is_open() {
+                        cx.store_params_into_fields(params)?;
+                    }
+                    Ok(())
+                }
+            }
+        })()
+        .is_ok();
+        if ok {
             if cx.b.is_open() {
                 cx.b.terminate(if sig.ret.is_some() { Term::Unreachable } else { Term::Ret(None) });
             }
@@ -366,6 +493,23 @@ struct FnCx<'l, 's> {
     ret: Option<JTy>,
     /// Span of the statement being lowered, for nodes that carry none.
     hint: Span,
+    /// Where a struct or record result goes (the caller's storage).
+    sret: Option<Reg>,
+    /// The receiver's address, in a method or constructor.
+    this: Option<Reg>,
+    /// The struct or record whose member is being lowered.
+    agg: Option<u16>,
+}
+
+/// What a call reaches.
+enum Target<'e> {
+    /// A function, a static method, or a method of the receiver called by
+    /// its bare name (`sig.this`).
+    Func(Sig),
+    /// `object.method(...)`.
+    Method(Sig, &'e Expr),
+    /// `record.with(field: value, ...)`: a copy with fields replaced.
+    With(u16, &'e Expr),
 }
 
 impl FnCx<'_, '_> {
@@ -432,6 +576,15 @@ impl FnCx<'_, '_> {
                 if let Some(args) = self.print_call(e) {
                     return self.print(args, e.span());
                 }
+                if let Expr::Call(c) = e {
+                    if let (Expr::This(_), Some(this), Some(id)) = (&*c.callee, self.this, self.agg) {
+                        // `this(args)`: another constructor of the same value.
+                        let ctors = self.lw.aggs[id as usize].ctors.clone();
+                        let sig = self.pick(ctors, &c.args, c.span, "this constructor")?;
+                        self.emit_call(&sig, Some(this), &c.args)?;
+                        return Ok(());
+                    }
+                }
                 self.expr_any(e)?;
                 Ok(())
             }
@@ -444,6 +597,23 @@ impl FnCx<'_, '_> {
                     Some(t) => Some(self.lw.ty(t)?),
                     None => None,
                 };
+                let want = match (declared, &v.init) {
+                    (Some(t), _) => Some(t),
+                    (None, Some(init)) => self.type_of(init)?,
+                    (None, None) => None,
+                };
+                if let Some(JTy::Agg(id)) = want {
+                    let slot = self.agg_slot(id);
+                    match &v.init {
+                        Some(init) => {
+                            let (val, _) = self.expr(init, want)?;
+                            self.copy_agg(slot, val, id);
+                        }
+                        None => self.zero(slot, JTy::Agg(id)),
+                    }
+                    self.scopes.last_mut().unwrap().insert(v.name.text.clone(), Local { addr: slot, ty: JTy::Agg(id) });
+                    return Ok(());
+                }
                 let slot = self.b.alloca(8);
                 let ty = match (&v.init, declared) {
                     (Some(init), d) => {
@@ -467,21 +637,27 @@ impl FnCx<'_, '_> {
             }
             Stmt::Assign(a) => {
                 self.hint = a.span;
-                let local = self.place(&a.target)?;
+                let place = self.place(&a.target)?;
                 let val = match a.op {
-                    None => self.expr(&a.value, Some(local.ty))?.0,
+                    None => self.expr(&a.value, Some(place.ty))?.0,
                     Some(op) => {
-                        let cur = self.b.load(Ty::I64, local.addr);
-                        let (rhs, _) = self.expr(&a.value, Some(local.ty))?;
-                        self.binary_values(op, cur, rhs, local.ty, a.span)?
+                        let cur = self.read(place);
+                        let (rhs, _) = self.expr(&a.value, Some(place.ty))?;
+                        self.binary_values(op, cur, rhs, place.ty, a.span)?
                     }
                 };
-                self.b.store(Ty::I64, local.addr, val);
+                self.write(place, val);
                 Ok(())
             }
             Stmt::Return(v, span) => {
                 self.hint = *span;
                 match (v, self.ret) {
+                    (Some(e), Some(JTy::Agg(id))) => {
+                        let (r, _) = self.expr(e, Some(JTy::Agg(id)))?;
+                        let out = self.sret.expect("a struct result has storage");
+                        self.copy_agg(out, r, id);
+                        self.b.terminate(Term::Ret(None));
+                    }
                     (Some(e), Some(t)) => {
                         let (r, _) = self.expr(e, Some(t))?;
                         self.b.terminate(Term::Ret(Some(r)));
@@ -526,7 +702,7 @@ impl FnCx<'_, '_> {
             Stmt::Block(b) | Stmt::Unsafe(b) => self.block(b),
             Stmt::Yield(_, sp) => self.skip(*sp, "generators"),
             Stmt::ForEach(f) => self.skip(f.span, "`for (x : items)` loops"),
-            Stmt::SuperCall(_, sp) => self.skip(*sp, "constructors"),
+            Stmt::SuperCall(_, sp) => self.skip(*sp, "`super(...)`: classes"),
             Stmt::Throw(_, sp) => self.skip(*sp, "exceptions"),
             Stmt::Try(t) => self.skip(t.span, "exceptions"),
             Stmt::IfCfg(_) => self.skip(self.hint, "`if cfg`"),
@@ -640,13 +816,10 @@ impl FnCx<'_, '_> {
                 Piece::Val(e) => {
                     let (r, t) = self.expr(&e, None)?;
                     let f = match t {
-                        JTy::Str => juxc_sys::WRITE_STR,
-                        JTy::Bool => juxc_sys::WRITE_BOOL,
-                        JTy::Char => juxc_sys::WRITE_CHAR,
-                        t if t.is_signed() => juxc_sys::WRITE_I64,
-                        _ => juxc_sys::WRITE_U64,
+                        JTy::Agg(id) => self.lw.show_fn(id),
+                        t => aggs::writer(t).to_string(),
                     };
-                    self.b.call(Callee::Func(f.into()), vec![r], None);
+                    self.b.call(Callee::Func(f), vec![r], None);
                 }
             }
         }
@@ -665,7 +838,11 @@ impl FnCx<'_, '_> {
                     }
                 }
             }
-            Expr::Path(p) if p.segments.len() == 1 && self.lookup(&p.segments[0].text).is_none() => {
+            Expr::Path(p)
+                if p.segments.len() == 1
+                    && self.lookup(&p.segments[0].text).is_none()
+                    && self.this_field_ty(&p.segments[0].text).is_none() =>
+            {
                 match self.lw.constant(&p.segments[0].text) {
                     Some(c) => out.push(Piece::Lit(c?.0.render())),
                     None => out.push(Piece::Val(std::borrow::Cow::Borrowed(e))),
@@ -698,16 +875,34 @@ impl FnCx<'_, '_> {
             Expr::Literal(Literal::Bool(_)) => Some(JTy::Bool),
             Expr::Literal(Literal::Char(_)) => Some(JTy::Char),
             Expr::Literal(Literal::String(_)) | Expr::InterpString(_) => Some(JTy::Str),
-            Expr::Path(p) if p.segments.len() == 1 => match self.lookup(&p.segments[0].text) {
-                Some(l) => Some(l.ty),
-                None => match self.lw.constant(&p.segments[0].text) {
-                    Some(c) => Some(c?.1),
-                    None => return self.skip(p.span, &format!("the name `{}` here", p.segments[0].text)),
+            Expr::Path(p) if p.segments.len() == 1 => {
+                let name = &p.segments[0].text;
+                match self.lookup(name).map(|l| l.ty).or_else(|| self.this_field_ty(name)) {
+                    Some(t) => Some(t),
+                    None => match self.lw.constant(name) {
+                        Some(c) => Some(c?.1),
+                        None => return self.skip(p.span, &format!("the name `{name}` here")),
+                    },
+                }
+            }
+            Expr::Field(f) => match self.type_of(&f.object)? {
+                Some(JTy::Agg(id)) => match self.lw.aggs[id as usize].field(&f.field.text) {
+                    Some(fd) => Some(fd.ty),
+                    None => return self.skip(f.span, &format!("`{}` here", f.field.text)),
                 },
+                _ => return self.unsupported_expr(e),
             },
+            Expr::This(sp) => match (self.this, self.agg) {
+                (Some(_), Some(id)) => Some(JTy::Agg(id)),
+                _ => return self.skip(*sp, "`this` outside a struct or record"),
+            },
+            Expr::NewObject(n) => Some(self.new_target(n)?),
             Expr::Call(c) => {
-                let sig = self.resolve_call(c)?;
-                match sig.ret {
+                let ret = match self.target(c)? {
+                    Target::Func(sig) | Target::Method(sig, _) => sig.ret,
+                    Target::With(id, _) => Some(JTy::Agg(id)),
+                };
+                match ret {
                     Some(t) => Some(t),
                     None => return self.skip(c.span, "a `void` call used as a value"),
                 }
@@ -793,9 +988,10 @@ impl FnCx<'_, '_> {
                 (self.b.data_addr(d), JTy::Str)
             }
             Expr::Path(p) if p.segments.len() == 1 => {
-                match self.lookup(&p.segments[0].text) {
-                    Some(l) => (self.b.load(Ty::I64, l.addr), l.ty),
-                    None => match self.lw.constant(&p.segments[0].text) {
+                if let Some(place) = self.try_place(e)? {
+                    (self.read(place), place.ty)
+                } else {
+                    match self.lw.constant(&p.segments[0].text) {
                         Some(c) => {
                             let (v, t) = c?;
                             match v {
@@ -807,20 +1003,43 @@ impl FnCx<'_, '_> {
                             }
                         }
                         None => return self.skip(p.span, &format!("the name `{}` here", p.segments[0].text)),
-                    },
+                    }
                 }
+            }
+            Expr::Field(_) | Expr::This(_) => match self.try_place(e)? {
+                Some(place) => (self.read(place), place.ty),
+                None => return self.unsupported_expr(e),
+            },
+            Expr::NewObject(n) => {
+                let JTy::Agg(id) = self.new_target(n)? else { unreachable!() };
+                (self.construct(id, &n.args, n.span)?, JTy::Agg(id))
             }
             Expr::Call(c) => {
                 if self.print_call(e).is_some() {
                     return self.skip(c.span, "`print` used as a value");
                 }
-                let sig = self.resolve_call(c)?;
-                let mut args = Vec::new();
-                for (a, p) in c.args.iter().zip(&sig.params) {
-                    args.push(self.expr(a, Some(*p))?.0);
-                }
-                let r = self.b.call(Callee::Func(sig.symbol.clone()), args, sig.ret.map(JTy::lir));
-                return Ok(r.zip(sig.ret));
+                return match self.target(c)? {
+                    Target::Func(sig) => {
+                        let this = if sig.this { self.this } else { None };
+                        self.emit_call(&sig, this, &c.args)
+                    }
+                    Target::Method(sig, object) => {
+                        let recv = self.addr_of(object)?;
+                        self.emit_call(&sig, Some(recv), &c.args)
+                    }
+                    Target::With(id, object) => {
+                        let (src, _) = self.expr(object, None)?;
+                        let slot = self.agg_slot(id);
+                        self.copy_agg(slot, src, id);
+                        for (a, name) in c.args.iter().zip(&c.arg_names) {
+                            let Some(name) = name else { return self.skip(a.span(), "`with` arguments without names") };
+                            let place = self.field_place(slot, id, &name.text, name.span)?;
+                            let (v, _) = self.expr(a, Some(place.ty))?;
+                            self.write(place, v);
+                        }
+                        Ok(Some((slot, JTy::Agg(id))))
+                    }
+                };
             }
             Expr::Binary(b) => match b.op {
                 BinaryOp::And | BinaryOp::Or => {
@@ -838,8 +1057,19 @@ impl FnCx<'_, '_> {
                 }
                 BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                     let t = self.operand_type(&b.left, &b.right, None)?;
-                    if t == JTy::Str {
-                        return self.skip(b.span, "comparing strings");
+                    if matches!(t, JTy::Str | JTy::Agg(_)) {
+                        if !matches!(b.op, BinaryOp::Eq | BinaryOp::NotEq) {
+                            return self.skip(b.span, &format!("ordering values of `{}`", t.name()));
+                        }
+                        let (l, _) = self.expr(&b.left, Some(t))?;
+                        let (r, _) = self.expr(&b.right, Some(t))?;
+                        let f = match t {
+                            JTy::Agg(id) => self.lw.eq_fn(id),
+                            _ => juxc_sys::STR_EQ.to_string(),
+                        };
+                        let same = self.b.call(Callee::Func(f), vec![l, r], Some(Ty::U8)).expect("returns");
+                        let v = if b.op == BinaryOp::Eq { same } else { self.b.un(UnOp::Not, Ty::U8, same, None) };
+                        return Ok(Some((v, JTy::Bool)));
                     }
                     let (l, _) = self.expr(&b.left, Some(t))?;
                     let (r, _) = self.expr(&b.right, Some(t))?;
@@ -926,16 +1156,16 @@ impl FnCx<'_, '_> {
                 }
             }
             Expr::IncDec(i) => {
-                let local = self.place(&i.target)?;
-                if !local.ty.is_int() {
+                let place = self.place(&i.target)?;
+                if !place.ty.is_int() {
                     return self.skip(i.span, "`++`/`--` on this type");
                 }
-                let old = self.b.load(Ty::I64, local.addr);
+                let old = self.read(place);
                 let one = self.b.konst(1);
                 let op = if i.is_inc { BinaryOp::Add } else { BinaryOp::Sub };
-                let new = self.binary_values(op, old, one, local.ty, i.span)?;
-                self.b.store(Ty::I64, local.addr, new);
-                (if i.is_prefix { new } else { old }, local.ty)
+                let new = self.binary_values(op, old, one, place.ty, i.span)?;
+                self.write(place, new);
+                (if i.is_prefix { new } else { old }, place.ty)
             }
             _ => return self.unsupported_expr(e),
         };
@@ -1019,46 +1249,109 @@ impl FnCx<'_, '_> {
         })
     }
 
-    /// The local an assignment, `++` or `--` writes.
-    fn place(&mut self, target: &Expr) -> R<Local> {
-        match target {
-            Expr::Path(p) if p.segments.len() == 1 => match self.lookup(&p.segments[0].text) {
-                Some(l) => Ok(l),
-                None => self.skip(p.span, &format!("assigning to `{}`", p.segments[0].text)),
-            },
-            _ => self.skip(target.span(), "assigning to fields, elements or through pointers"),
+    /// The place an assignment, `++` or `--` writes.
+    fn place(&mut self, target: &Expr) -> R<aggs::Place> {
+        match self.try_place(target)? {
+            Some(p) => Ok(p),
+            None => self.skip(target.span(), "assigning to this (only locals and fields are assignable)"),
         }
     }
 
-    /// The program function a call reaches: by name and argument count, then
-    /// by exact argument types among overloads.
-    fn resolve_call(&mut self, c: &juxc_ast::CallExpr) -> R<Sig> {
-        let name = match &*c.callee {
-            Expr::Path(p) if p.segments.len() == 1 => p.segments[0].text.clone(),
-            other => return self.skip(other.span(), "method calls and calls of qualified names"),
-        };
-        let cands: Vec<Sig> = self
-            .lw
-            .fns
-            .get(&name)
-            .map(|v| v.iter().filter(|s| s.params.len() == c.args.len()).cloned().collect())
-            .unwrap_or_default();
-        match cands.len() {
-            0 => self.skip(c.span, &format!("calling `{name}` (only functions of this program are callable in phase 1)")),
-            1 => Ok(cands.into_iter().next().unwrap()),
-            _ => {
-                let mut types = Vec::new();
-                for a in &c.args {
-                    types.push(self.type_of(a)?);
+    /// `e` as a place, when it names storage: a local, a field of the
+    /// receiver, a field of a place or value, or `this`.
+    fn try_place(&mut self, e: &Expr) -> R<Option<aggs::Place>> {
+        Ok(match e {
+            Expr::Path(p) if p.segments.len() == 1 => {
+                let name = &p.segments[0].text;
+                match self.lookup(name) {
+                    Some(l) => Some(Self::local_place(l)),
+                    None => self.this_field(name),
                 }
-                let exact = cands.iter().find(|s| {
-                    s.params.iter().zip(&types).all(|(p, t)| match t {
-                        Some(t) => t == p,
-                        None => p.is_int(),
-                    })
-                });
-                Ok(exact.unwrap_or(&cands[0]).clone())
             }
+            Expr::Field(f) => {
+                let Some(JTy::Agg(id)) = self.type_of(&f.object)? else { return Ok(None) };
+                let base = self.addr_of(&f.object)?;
+                Some(self.field_place(base, id, &f.field.text, f.field.span)?)
+            }
+            Expr::This(_) => match (self.this, self.agg) {
+                (Some(this), Some(id)) => Some(aggs::Place { addr: this, ty: JTy::Agg(id), mem: Ty::Ptr }),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// The address of a struct or record value: its own storage when `e`
+    /// names one (so a method changes it), else a temporary.
+    fn addr_of(&mut self, e: &Expr) -> R<Reg> {
+        match self.try_place(e)? {
+            Some(p) => Ok(p.addr),
+            None => Ok(self.expr(e, None)?.0),
+        }
+    }
+
+    /// The type `new T(...)` builds.
+    fn new_target(&mut self, n: &juxc_ast::NewObjectExpr) -> R<JTy> {
+        let name = n.class_name.segments.last().map(|s| s.text.as_str()).unwrap_or("");
+        match self.lw.agg_ids.get(name) {
+            Some(&id) if n.generic_args.is_empty() && n.anonymous_body.is_none() => Ok(JTy::Agg(id)),
+            _ => self.skip(n.span, "objects (`new` of a class)"),
+        }
+    }
+
+    /// What call `c` reaches.
+    fn target<'e>(&mut self, c: &'e juxc_ast::CallExpr) -> R<Target<'e>> {
+        match &*c.callee {
+            Expr::Path(p) if p.segments.len() == 1 => {
+                let name = p.segments[0].text.clone();
+                // A method of the enclosing struct or record wins.
+                if let Some(id) = self.agg {
+                    let own = self.lw.aggs[id as usize].methods.get(&name).cloned().unwrap_or_default();
+                    if own.iter().any(|s| s.params.len() == c.args.len()) {
+                        let sig = self.pick(own, &c.args, c.span, "this method")?;
+                        if sig.this && self.this.is_none() {
+                            return self.skip(c.span, "calling an instance method from a static one");
+                        }
+                        return Ok(Target::Func(sig));
+                    }
+                }
+                let cands = self.lw.fns.get(&name).cloned().unwrap_or_default();
+                let what = format!("calling `{name}` (only functions of this program are callable so far)");
+                Ok(Target::Func(self.pick(cands, &c.args, c.span, &what)?))
+            }
+            Expr::Field(f) => {
+                let method = f.field.text.clone();
+                // `Type.method(...)`: a static method.
+                if let Expr::Path(p) = &*f.object {
+                    let tname = &p.segments[0].text;
+                    if p.segments.len() == 1 && self.lookup(tname).is_none() && self.this_field_ty(tname).is_none() {
+                        if let Some(&id) = self.lw.agg_ids.get(tname.as_str()) {
+                            let cands: Vec<Sig> = self.lw.aggs[id as usize]
+                                .methods
+                                .get(&method)
+                                .map(|v| v.iter().filter(|s| !s.this).cloned().collect())
+                                .unwrap_or_default();
+                            let what = format!("`{tname}.{method}` here");
+                            return Ok(Target::Func(self.pick(cands, &c.args, c.span, &what)?));
+                        }
+                    }
+                }
+                let Some(JTy::Agg(id)) = self.type_of(&f.object)? else {
+                    return self.skip(c.span, "method calls on this type");
+                };
+                let a = &self.lw.aggs[id as usize];
+                let cands: Vec<Sig> = a.methods.get(&method).map(|v| v.iter().filter(|s| s.this).cloned().collect()).unwrap_or_default();
+                if !cands.is_empty() {
+                    let what = format!("`{method}` with these arguments");
+                    return Ok(Target::Method(self.pick(cands, &c.args, c.span, &what)?, &f.object));
+                }
+                if a.is_record() && method == "with" {
+                    return Ok(Target::With(id, &f.object));
+                }
+                let what = format!("`{method}` on `{}`", a.name);
+                self.skip(c.span, &what)
+            }
+            other => self.skip(other.span(), "calling this"),
         }
     }
 }

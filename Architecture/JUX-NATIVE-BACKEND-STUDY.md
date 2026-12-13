@@ -217,6 +217,31 @@ used in the same function.
 out-of-bounds access, a cycle without `weak` (leaks, never crashes).
 Debug builds may add checked pointers that carry their range and owner.
 
+## 6a. Annotations and frameworks (Spring Boot style)
+
+Annotations stay a front-end feature: `annotation` declarations, retention,
+targets, and the compile-time registry of `RUNTIME`-retained uses already
+exist and do not depend on the backend.
+
+Frameworks in the style of Spring Boot (dependency injection, `@Component`,
+`@Inject`, `@GetMapping("/users")`, configuration binding) work on the
+native backend **without runtime reflection**. Spring finds annotated code
+by scanning classes with reflection at startup: slow to start, heavy in
+memory, and impossible without a reflection runtime. The native backend
+does what Micronaut, Quarkus and Dagger do instead: `juxc` resolves the
+annotations at compile time and emits
+
+- the **registry** as read-only data tables in the executable (each
+  annotated type and member, its annotation values, a constructor or invoker
+  address), so a framework can ask "every class with `@Controller`" or "the
+  method mapped to this route" with no scanning;
+- **generated wiring**: constructor calls and injection code a framework's
+  compile-time processor asks for.
+
+The result starts instantly, stays small, and needs no runtime, which keeps
+requirements 5 and 6. Depends on classes, interfaces and generics (phase 2)
+and the std (phase 3); the registry tables land with classes.
+
 ## 7. No runtime, very tiny, very low memory
 
 **What "no runtime" means.** Nothing runs that the program did not ask for:
@@ -355,8 +380,10 @@ targets.
 2. **Core language:** ~~unsigned integers and `char`~~ (done: the full
    integer family, pointer-sized `int`, Jux's panic wording, all checked by
    parity tests against the default build); ~~constants~~ (done, folded at
-   compile time); static fields (with classes); HIR lowering of structs, records, enums, `match`, generics,
-   classes and virtual calls; ownership drops; RC with count elision;
+   compile time); ~~structs and records~~ (done: value semantics, methods,
+   all constructor forms, `with`, `==`, printing); static fields (with
+   classes); enums and `match`, generics, classes and virtual calls,
+   annotations (section 6a); ownership drops; RC with count elision;
    `pointer<T>` with volatile access; register allocation.
 3. **Runtime and std:** allocator, strings, collections, I/O, all in Jux.
 4. **Closures, exceptions, pointers:** environments, outcome lowering, owned
@@ -378,7 +405,33 @@ targets.
    backend follows Rux's architecture in Rust crates inside `juxc`.
 2. Jux std moves off Rust's std onto `juxc-sys` + a Jux std; Rust std stays
    reachable through the shim. Supersedes the "Rust std is Jux std" rule once
-   confirmed.
+   confirmed. **Direction (2026-12-13):** the native std is **ported from
+   Rux's packages** (`ref-only/Rux-main/Packages`: 39 packages, about 457
+   `.rux` files: Core, Allocator, Collections, Text, Format, Io, FileSystem,
+   Net, Thread, Sync, Time, Json, Regex, Crypto, and the Windows, Linux,
+   macOS and FreeBSD OS layers), **rewritten in Jux** (MIT, credited in
+   `NOTICE`), keeping Jux's std API names so programs do not change. `juxc`
+   does not compile Rux source, so the packages are ported, not used as
+   they are; existing Rux code stays reachable through Rux objects
+   (section 5). The rejected alternative, a second front end for the Rux
+   language, would mean maintaining two languages. Needs classes and
+   generics (phase 2); work is phase 3.
+
+   **Shape of the native std.** The API is Jux's own (the
+   `JUX-CORE-LIB-ADDENDUM.md` surface, Java/C#-flavored); the
+   implementations are ported from Rux. Layers:
+
+   | Layer | Contents | From Rux | Runs on |
+   |---|---|---|---|
+   | `juxc-sys` | per-OS calls, entry, panic | Windows, Linux, macOS, FreeBSD | each OS; empty on bare metal |
+   | `jux.core` | String, StringBuilder, List/Map/Set, Optional/Result, math, formatting, Unicode, hashing, sorting | Core, Collections, Text, Format, Hash, Algorithms, Unicode, Math, Allocator | everything, chips included (allocator optional) |
+   | `jux.io`, `jux.fs`, `jux.net`, `jux.thread`, `jux.time`, ... | files, paths, processes, threads, sync, sockets, clocks, env | Io, FileSystem, Path, Process, Thread, Sync, Time, Net | desktops and servers |
+   | optional packages | json, toml, regex, crypto, compress, uuid | Json, Toml, Regex, Crypto, Compress, Uuid | where used |
+
+   The linker prunes what a program does not use, so a large std costs a
+   small program nothing. `rust.std` and crates stay an opt-in package
+   (cargo needed only then). First slice: String, StringBuilder, List, Map,
+   console and file I/O.
 3. clang and cargo as optional build-time tools, needed only for C++ templates
    and Rust crates.
 4. Size and memory targets in section 7.

@@ -91,6 +91,35 @@ fn interpolated_string_constant_folds() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"), "Jux v2.10\nJux v2.10\n");
 }
 
+#[test]
+fn structs_and_records_match_the_default_backend() {
+    parity("structs");
+}
+
+/// Passing `this` by value copies the receiver (the default backend cannot
+/// build this one yet, so the expected output is written here).
+#[test]
+fn this_passed_by_value_is_a_copy() {
+    let src = "struct V {\n    int x;\n    int y;\n    int dot(V o) { return x * o.x + y * o.y; }\n\
+               int len2() { return dot(this); }\n    V twice() { V c = this; c.x = c.x * 2; return c; }\n}\n\
+               public void main() {\n    var v = new V(3, 4);\n    print(v.len2());\n    print(v.twice());\n    print(v);\n}\n";
+    let (out, exe) = scratch("thiscopy", src);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let run = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"), "25\nV(x: 6, y: 4)\nV(x: 3, y: 4)\n");
+}
+
+#[test]
+fn a_panic_in_a_method_names_its_line() {
+    let src = "struct Acc {\n    int total;\n    void add(int v) {\n        total = total + v;\n    }\n}\n\
+               public void main() {\n    var a = new Acc(9223372036854775807);\n    a.add(1);\n}\n";
+    let (out, exe) = scratch("methodpanic", src);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let run = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stderr), "panic: integer overflow in addition\n    at methodpanic.jux:4:9\n");
+    assert_eq!(run.status.code(), Some(101));
+}
+
 /// Write `src` as `<tag>.jux` in a scratch folder and compile it there.
 fn scratch(tag: &str, src: &str) -> (Output, PathBuf) {
     let dir = root().join("target").join("it-native").join(format!("{tag}-src"));
