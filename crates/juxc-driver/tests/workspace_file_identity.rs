@@ -105,3 +105,46 @@ fn file_index_accounts_for_prepended_stdlib() {
         "expected stdlib units prepended ahead of the user source"
     );
 }
+
+/// An anonymous struct is its shape: the same `{ int x, int y }` written in
+/// two packages is one type, so a value made in one passes to the other.
+#[test]
+fn an_anonymous_struct_is_one_type_across_packages() {
+    let geo = "package geo;\npublic class Geo {\n    public static { int x, int y } origin() { return { x: 1, y: 2 }; }\n    \
+               public static int sum({ int x, int y } p) { return p.x + p.y; }\n}\n";
+    let main = "package app;\nimport geo.Geo;\npublic void main() {\n    { int x, int y } p = Geo.origin();\n    \
+                print(Geo.sum(p));\n    print(Geo.sum({ x: 5, y: 6 }));\n}\n";
+    let result = juxc_driver::check_workspace(vec![
+        SourceFile::new("geo/Geo.jux", geo),
+        SourceFile::new("app/Main.jux", main),
+    ]);
+    let errors: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| matches!(d.severity, juxc_diagnostics::Severity::Error))
+        .map(|d| (d.code.as_str(), d.message.clone()))
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// Messages show an anonymous struct as written, never its generated name.
+#[test]
+fn anonymous_struct_messages_show_the_shape() {
+    let src = "public void main() {\n    var p = { int x = 1, int y = 2 };\n    String s = p;\n    \
+               var q = { a: 1 };\n    var r = { int x, int x };\n}\n";
+    let result = juxc_driver::check_workspace(vec![SourceFile::new("main.jux", src)]);
+    let text: Vec<String> =
+        result.diagnostics.iter().map(|d| format!("{} {}", d.code.as_str(), d.message)).collect();
+    assert!(text.iter().all(|m| !m.contains("__JuxAnon")), "{text:?}");
+    assert!(text.iter().any(|m| m.starts_with("E0205 duplicate field `x`")), "{text:?}");
+}
+
+#[test]
+fn a_struct_value_by_names_needs_a_type() {
+    let src = "public void main() {\n    var q = { a: 1 };\n    String s = { int x = 1 };\n}\n";
+    let result = juxc_driver::check_workspace(vec![SourceFile::new("main.jux", src)]);
+    let text: Vec<String> =
+        result.diagnostics.iter().map(|d| format!("{} {}", d.code.as_str(), d.message)).collect();
+    assert!(text.iter().any(|m| m.starts_with("E0306 ")), "{text:?}");
+    assert!(text.iter().any(|m| m.contains("expected String, found { int x }")), "{text:?}");
+}

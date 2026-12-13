@@ -385,6 +385,10 @@ impl<'a> Parser<'a> {
         // brace as the start of an expression and report "expected expression"
         // at a place the program is perfectly well formed.
         if matches!(self.peek(), TokenKind::LBrace) {
+            // `{ int x, int y } point;`: a local of an anonymous struct type.
+            if self.at_anon_typed_local() {
+                return self.parse_typed_local().map(Stmt::VarDecl);
+            }
             return Some(Stmt::Block(self.parse_block()));
         }
         if self.at_kw(Keyword::Unsafe) {
@@ -869,7 +873,8 @@ impl<'a> Parser<'a> {
         // keep the statement as an assignment of the target to itself, so the
         // checker still sees the variable assigned where the program assigns
         // it and adds no "not definitely assigned" after the real error.
-        if self.at(&TokenKind::LBrace) {
+        // A struct value (`p = { x: 1, y: 2 };`) is an expression.
+        if self.at(&TokenKind::LBrace) && !self.at_anon_value() {
             let _ = self.parse_primary(); // reports the shorthand, consumes nothing
             self.skip_balanced_braces();
             self.eat(&TokenKind::Semicolon);
@@ -1659,6 +1664,8 @@ impl<'a> Parser<'a> {
             // start with `{`.
             if self.at(&TokenKind::LBrace) && ty.array_shape.is_some() {
                 Some(self.parse_bare_array_initializer(&ty)?)
+            } else if self.at(&TokenKind::LBrace) && self.at_anon_value() {
+                self.parse_anon_value(Some(&ty))
             } else if self.at(&TokenKind::LBrace) {
                 let parsed = self.parse_brace_initializer_for_named_type(&ty);
                 init_error = parsed.is_none();

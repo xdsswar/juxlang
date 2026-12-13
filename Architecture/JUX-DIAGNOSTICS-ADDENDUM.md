@@ -403,6 +403,7 @@ The catalog contains two kinds of entries: codes **implemented** in the compiler
 | `E0202`  | Numeric literal out of range for its storage: beyond 64 bits, or not fitting the integer slot it flows into (`byte b = 300;`, `u32 x = -1;`) | Grammar §A.1.4 / Semantics §S.2.6 |
 | `E0203`  | Reserved keyword that this phase does not implement (`move`, `volatile`) | see below |
 | `E0204`  | A Jux keyword written as the name of a parameter or local variable (`int f(int type)`, `int record = 1;`); reported once, and later uses of the name read as the name | Grammar §A.1.3 / `ERRATA.md` E131 |
+| `E0205`  | An anonymous struct written wrongly: no fields, a field named twice, `var` without a value or with a value whose type is not readable from it alone, a field whose type has no default left without a value, or a field type an anonymous struct cannot hold yet | `JUX-ANONYMOUS-STRUCTS.md` §2-5 |
 | `E0210`  | `super(...)` or `this(...)` not first statement      | Grammar §A.2.4                 |
 | `E0211`  | Constructor missing required `super(...)` call      | Grammar §A.2.4                 |
 | `E0212`  | Varargs (`T...`) parameter is not the last parameter | Entry Points §E (varargs) |
@@ -427,6 +428,7 @@ The catalog contains two kinds of entries: codes **implemented** in the compiler
 | `E0308`  | Dependency cycle between modules (`jux.toml` packages) | Build system §B.4.6 / ERRATA E41 |
 | `E0303`  | Multiple resolution candidates for a name — two imports bind the same simple name to different packages' types (`import a.Foo; import b.Foo;`); import only one, alias one (`as`) or use the FQN. Also a USE of a simple name two wildcard imports bring for different types (JLS 6.5.5.1; an unused one is no error) | Build system §B.4.1, §B.4.2 / `ERRATA.md` E132 |
 | `E0304`  | Duplicate local declaration in the same scope        | JUX-LANG-V1 §6.1 / Semantics §S.1.4 |
+| `E0306`  | A struct value written by field names (`{ x: 1, y: 2 }`) where nothing says its type. Give the place a type or write the struct in full (`{ int x = 1, int y = 2 }`) | `JUX-ANONYMOUS-STRUCTS.md` §8 |
 | `E0307`  | Duplicate annotation name (case-insensitive collision) | JUX-LANG-V1 §3.6 / Annotations §A.13 |
 | `E0320`  | Two entry points in one binary: both implicit forms, or an `@entry` beside a `main` | Entry Points §E.6 |
 | `E0321`  | Multiple functions carry `@entry` in the same binary  | Entry Points §E.6              |

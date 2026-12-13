@@ -328,7 +328,9 @@ impl<'s> Lowerer<'s> {
         self.aggs[id as usize].show = Some(symbol.clone());
         let mut b = FunctionBuilder::new(&symbol, vec![Ty::Ptr], None);
         let v = b.param(0);
-        let mut lit = format!("{name}(");
+        // An anonymous struct prints its shape: `{ x: 1, y: 2 }`.
+        let anon = juxc_ast::anon::is_anon(&name);
+        let mut lit = if anon { "{ ".to_string() } else { format!("{name}(") };
         for (i, (fname, ty, off)) in fields.iter().enumerate() {
             if i > 0 {
                 lit.push_str(", ");
@@ -351,7 +353,7 @@ impl<'s> Lowerer<'s> {
                 }
             }
         }
-        lit.push(')');
+        lit.push_str(if anon { " }" } else { ")" });
         let d = self.module.intern_str(&lit);
         let s = b.data_addr(d);
         b.call(Callee::Func(juxc_sys::WRITE_STR.into()), vec![s], None);

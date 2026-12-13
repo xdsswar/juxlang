@@ -41,6 +41,7 @@ mod literals;
 mod patterns;
 mod stmts;
 mod types;
+pub mod anon;
 pub mod visit;
 pub mod visit_mut;
 

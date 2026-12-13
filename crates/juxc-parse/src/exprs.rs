@@ -1707,6 +1707,7 @@ impl<'a> Parser<'a> {
             // variable or field is declared with its array type (JUX-LANG-V1
             // §5.5, Arrays). Say so, rather than "expected expression" followed by the
             // cascade of LEAKS L22.
+            TokenKind::LBrace if self.at_anon_value() => self.parse_anon_value(None),
             TokenKind::LBrace => {
                 self.diagnostics.push(
                     Diagnostic::error(

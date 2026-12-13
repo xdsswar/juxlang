@@ -1,0 +1,79 @@
+// Anonymous structs: a struct written where it is used, without a name.
+// The shape is the type: two `{ int x, int y }` anywhere are one type.
+
+record Size(int w, int h) {}
+
+struct Box {
+    { int x, int y } at;
+    Size size;
+}
+
+// A result type written in place.
+{ int min, int max } bounds(int a, int b) {
+    if (a < b) {
+        return { min: a, max: b };
+    }
+    return { min: b, max: a };
+}
+
+int sum({ int x, int y } p) {
+    return p.x + p.y;
+}
+
+{ int q, int r } divmod(int a, int b) {
+    return { q: a / b, r: a % b };
+}
+
+int area(Size s) {
+    return s.w * s.h;
+}
+
+void main() {
+    // Full form: every field with its type; a field left out takes its
+    // type's default.
+    var origin = { int x, int y };
+    print(origin);
+    var p = { int x = 3, int y = 4 };
+    print(p);
+    print(sum(p));
+
+    // `var` fields take their type from the value.
+    var tag = { var name = "jux", var version = 2, bool stable };
+    print(tag);
+    print(tag.name);
+
+    // By field names, where the place says the type.
+    { int x, int y } q = { x: 5, y: 6 };
+    print(q);
+    print(sum({ x: 10, y: 20 }));
+    q = { x: q.y, y: q.x };
+    print(q);
+
+    // The same names work for any struct or record.
+    Size s = { w: 2, h: 3 };
+    print(area(s));
+    print(area({ w: 4, h: 5 }));
+    var box = new Box({ x: 1, y: 2 }, { w: 7, h: 8 });
+    print(box);
+
+    // Results.
+    var b = bounds(9, 2);
+    print(b.min);
+    print(b.max);
+    var dm = divmod(17, 5);
+    print(dm);
+
+    // Values: a copy is its own.
+    var copy = p;
+    copy.x = 100;
+    print(p.x);
+    print(copy.x);
+    print(copy == p);
+    print(p == { int x = 3, int y = 4 });
+
+    // Nested.
+    var shape = { int id = 1, { int x, int y } at = { x: 7, y: 8 } };
+    print(shape);
+    shape.at.x = shape.at.x + 1;
+    print(shape.at);
+}

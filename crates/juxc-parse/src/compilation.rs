@@ -185,7 +185,8 @@ impl<'a> Parser<'a> {
         for item in items.drain(..) {
             collect_nested_flat(item, &mut flattened);
         }
-        let items = flattened;
+        let mut items = flattened;
+        items.extend(self.anon_decls.drain(..).map(TopLevelDecl::Class));
 
         // Span the whole file from the first token to the EOF marker.
         let end = self.peek_span();

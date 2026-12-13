@@ -1,0 +1,20 @@
+{ x: 0, y: 0 }
+{ x: 3, y: 4 }
+7
+{ name: jux, version: 2, stable: false }
+jux
+{ x: 5, y: 6 }
+30
+{ x: 6, y: 5 }
+6
+20
+Box(at: { x: 1, y: 2 }, size: Size(w: 7, h: 8))
+2
+9
+{ q: 3, r: 2 }
+3
+100
+false
+true
+{ id: 1, at: { x: 7, y: 8 } }
+{ x: 8, y: 8 }

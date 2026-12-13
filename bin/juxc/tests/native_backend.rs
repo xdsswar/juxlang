@@ -147,3 +147,8 @@ fn unsupported_constructs_are_e0909() {
     assert!(err.contains("the type `double`"), "{err}");
     assert!(!exe.exists());
 }
+
+#[test]
+fn anonymous_structs_match_the_default_backend() {
+    parity("anon");
+}

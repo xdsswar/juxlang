@@ -57,6 +57,7 @@ Phase 1 compiles programs made of **top-level functions** using:
 | Locals | typed and `var` declarations, `final`, assignment, `+= -= *= /= %= &= \|= ^= <<= >>=`, `++`/`--` prefix and postfix |
 | Expressions | integer, `char`, bool and string literals (`L b s u ub us uL` suffixes), `+ - * / %`, `+% -% *% <<% >>%`, `& \| ^ ~ << >>`, `== != < <= > >=`, `&& \|\| !` (short-circuit), `?:`, integer casts, calls |
 | Structs and records | fields of any type above or another struct or record (nested by value), methods (instance and `static`, overloads, calling each other by bare name), struct constructors with field initializers and `this(...)`, struct construction from all fields in order, record canonical, compact and additional constructors, `record.with(field: value)`, `==`/`!=`, `print`, `@layout(c)` |
+| Anonymous structs | `{ int x, int y }` as a local, field, parameter or result type; values in full form (`{ int x = 1, var s = "a" }`) and by field names where the place gives the type (`{ x: 1, y: 2 }`, also for named structs and records); printed as `{ x: 1, y: 2 }` (`JUX-ANONYMOUS-STRUCTS.md`) |
 | Statements | `if`/`else if`/`else`, `while`, `do`/`while`, C-style `for`, `break`/`continue` with or without labels, `return`, blocks, `unsafe { }` |
 | Output | `print(x)` of an integer, `char` (as UTF-8), `bool`, `String`, struct or record; string interpolation (`$x`, `${expr}`) and `+` concatenation inside `print` |
 
@@ -112,9 +113,9 @@ hello.jux:1:1: [E0909] error: the native backend does not support classes yet
 ```
 
 One run lists every unsupported spot. `E0909` is in the master catalog
-(`JUX-DIAGNOSTICS-ADDENDUM.md` §D.4). Not yet supported: classes, records,
+(`JUX-DIAGNOSTICS-ADDENDUM.md` §D.4). Not yet supported: classes,
 enums, interfaces, fields and statics, arrays, strings built at run time,
-`char`, floating point, pointers, lambdas, `switch`, exceptions, generics,
+floating point, pointers, lambdas, `switch`, exceptions, generics,
 the standard library, `@extern`, and every target but `windows-x86_64`.
 
 ## 3. LIR
@@ -271,9 +272,9 @@ memory is the figure the program controls. `examples/native/basics.jux`
 
 Done so far: the full integer family (unsigned types, pointer-sized `int`),
 `char`, Jux's exact panic wording with source locations, and top-level
-constants, and structs and records (all in this document). Module-level
+constants, structs and records, and anonymous structs (all in this document). Module-level
 mutable state is class `static` fields in Jux, so it comes with classes.
-Remaining: classes, records, enums, structs and `match` through a HIR layer
+Remaining: classes, enums and `match` through a HIR layer
 (`juxc-hir`, Rux `Ir/Hir`), ownership drops and reference counting
 (`JUX-NATIVE-BACKEND-STUDY.md` §6), the `pointer<T>` syntax, register
 allocation, and mem2reg.

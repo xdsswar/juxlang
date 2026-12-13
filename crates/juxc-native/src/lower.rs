@@ -220,7 +220,20 @@ pub fn lower_program<'s>(units: &'s [CompilationUnit], user_start: usize, source
         diags: Vec::new(),
         sources,
     };
-    let user: Vec<&CompilationUnit> = units[user_start.min(units.len())..].iter().filter(|u| !u.is_external).collect();
+    // The user's units, and the generated one holding their anonymous
+    // structs (`juxc_ast::anon::PACKAGE`).
+    let is_anon_unit = |u: &CompilationUnit| {
+        u.package.as_ref().is_some_and(|p| {
+            p.name.segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(".") == juxc_ast::anon::PACKAGE
+        })
+    };
+    let start = user_start.min(units.len());
+    let user: Vec<&CompilationUnit> = units[..start]
+        .iter()
+        .filter(|u| is_anon_unit(u))
+        .chain(units[start..].iter())
+        .filter(|u| !u.is_external)
+        .collect();
 
     // Structs and records first: their names are types everywhere else.
     for unit in &user {

@@ -205,6 +205,11 @@ impl<'a> Parser<'a> {
             // FIELD or METHOD (`static int x;`, `static void m()`) is unaffected.
             if self.at_kw(Keyword::Static)
                 && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::LBrace))
+                // `static { int x, int y } origin()`: a member whose type
+                // is an anonymous struct, not a block.
+                && !self
+                    .scan_type_at(self.pos + 1)
+                    .is_some_and(|j| matches!(self.tokens.get(j).map(|t| &t.kind), Some(TokenKind::Ident(_))))
             {
                 self.advance(); // 'static'
                 static_init_blocks.push(self.parse_block());
@@ -2849,6 +2854,31 @@ impl<'a> Parser<'a> {
         if self.at_fn_pointer_type(i) {
             return self.scan_fn_type_at(i + 1);
         }
+        // `{ int x, int y }`: an anonymous struct type, braces balanced,
+        // then the usual suffixes. A `{` with no `Type name` inside it is
+        // not a type.
+        if matches!(self.tokens.get(i).map(|t| &t.kind), Some(TokenKind::LBrace)) {
+            let inner = self.scan_type_at(i + 1)?;
+            if !matches!(self.tokens.get(inner).map(|t| &t.kind), Some(TokenKind::Ident(_))) {
+                return None;
+            }
+            let mut depth: u32 = 0;
+            loop {
+                match self.tokens.get(i).map(|t| &t.kind) {
+                    Some(TokenKind::LBrace) => depth += 1,
+                    Some(TokenKind::RBrace) => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Some(TokenKind::Eof) | None | Some(TokenKind::Semicolon) => return None,
+                    _ => {}
+                }
+                i += 1;
+            }
+            return Some(self.scan_type_suffixes_at(i + 1));
+        }
         if matches!(self.tokens.get(i).map(|t| &t.kind), Some(TokenKind::LParen)) {
             if let Some(j) = self.scan_fn_type_at(i) {
                 return Some(j);
@@ -3310,6 +3340,11 @@ impl<'a> Parser<'a> {
         // through `parse_type_ref` which already handles the
         // function-type prefix.
         if matches!(self.peek(), TokenKind::LParen) {
+            let ty = self.parse_type_ref()?;
+            return Some(ReturnType::Type(ty));
+        }
+        // `{ int x, int y } origin()`: an anonymous struct result.
+        if matches!(self.peek(), TokenKind::LBrace) {
             let ty = self.parse_type_ref()?;
             return Some(ReturnType::Type(ty));
         }

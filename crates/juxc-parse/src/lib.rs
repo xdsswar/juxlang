@@ -46,6 +46,7 @@ use juxc_diagnostics::{code, Diagnostic};
 use juxc_lex::{Keyword, Token, TokenKind};
 use juxc_source::Span;
 
+mod anon;
 mod compilation;
 mod decls;
 mod exprs;
@@ -209,6 +210,10 @@ pub(crate) struct Parser<'a> {
     /// [`Self::parse_decl_name`]. User `.jux` files keep `foreign_mode == false`
     /// and reject keyword names at parse, as before.
     pub(crate) foreign_mode: bool,
+    /// Anonymous structs this file uses, declared at the end of the file
+    /// (`juxc_ast::anon`), and their names.
+    pub(crate) anon_decls: Vec<juxc_ast::ClassDecl>,
+    pub(crate) anon_names: std::collections::HashSet<String>,
     /// Current recursive-descent nesting depth, guarded by
     /// [`Self::enter_nesting`] / [`Self::leave_nesting`]. See [`MAX_NESTING`].
     pub(crate) depth: u32,
@@ -257,6 +262,8 @@ impl<'a> Parser<'a> {
             block_annotations: Vec::new(),
             tuple_tmp_counter: 0,
             foreign_mode: false,
+            anon_decls: Vec::new(),
+            anon_names: std::collections::HashSet::new(),
             depth: 0,
             depth_reported: false,
             array_aliases: None,

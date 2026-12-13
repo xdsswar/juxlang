@@ -65,6 +65,12 @@ pub enum Code {
     /// Before gap 35 the declaration parsed and every use of it cascaded into
     /// unrelated parse errors.
     E0204_KeywordAsBindingName,
+    /// E0205 -- an anonymous struct written wrongly
+    /// (`JUX-ANONYMOUS-STRUCTS.md`): no fields (`{}` is an empty block), a
+    /// field named twice, `var` without a value or with a value whose type
+    /// cannot be read from it alone, a field whose type has no default left
+    /// without a value, or a field type an anonymous struct cannot hold yet.
+    E0205_AnonymousStruct,
 
     /// E0210 — `super(...)` or `this(...)` not first statement.
     E0210_ConstructorCallNotFirst,
@@ -112,6 +118,11 @@ pub enum Code {
     /// shadowing (a new scope re-using a name) is still allowed —
     /// only same-scope collisions fire this code.
     E0304_DuplicateLocalDeclaration,
+    /// E0306 -- a struct value written by field names (`{ x: 1, y: 2 }`)
+    /// where nothing says which type it is: give the place a type (a typed
+    /// local, a parameter, a return type) or write the struct in full form
+    /// (`{ int x = 1, int y = 2 }`) (`JUX-ANONYMOUS-STRUCTS.md` §8).
+    E0306_StructValueNeedsType,
     /// E0303 — **Multiple resolution candidates for a name** — in practice, two
     /// `import` declarations in the same file bind the same simple name to
     /// DIFFERENT fully-qualified types (`import a.Foo; import b.Foo;`). Each
@@ -1386,6 +1397,7 @@ impl Code {
             Code::E0202_NumericLiteralOutOfRange => "E0202",
             Code::E0203_ReservedNotImplemented   => "E0203",
             Code::E0204_KeywordAsBindingName     => "E0204",
+            Code::E0205_AnonymousStruct          => "E0205",
             Code::E0210_ConstructorCallNotFirst  => "E0210",
             Code::E0144_ColonTypeAnnotation      => "E0144",
             Code::E0262_ExpressionBodyOnVoid     => "E0262",
@@ -1396,6 +1408,7 @@ impl Code {
             Code::E0301_NameNotFound             => "E0301",
             Code::E0302_SamePackageImport        => "E0302",
             Code::E0304_DuplicateLocalDeclaration => "E0304",
+            Code::E0306_StructValueNeedsType     => "E0306",
             Code::E0303_ConflictingImport        => "E0303",
             Code::E0305_RustKeywordIdentifier    => "E0305",
             Code::E0308_ModuleDependencyCycle    => "E0308",

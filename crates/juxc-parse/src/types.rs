@@ -62,6 +62,10 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_type_ref_inner(&mut self) -> Option<TypeRef> {
+        // `{ int x, int y }`: an anonymous struct type.
+        if self.at(&TokenKind::LBrace) {
+            return self.parse_anon_type();
+        }
         // Function-pointer type `fn(A, B) -> R` (Layout-ABI §L.6.4). `fn` is
         // contextual: only `fn` directly followed by `(` in a type position
         // starts one, so a type or variable called `fn` keeps working.

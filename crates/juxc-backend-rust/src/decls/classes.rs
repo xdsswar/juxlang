@@ -2959,7 +2959,10 @@ impl RustEmitter {
     fn emit_struct_display(&mut self, class_decl: &juxc_ast::ClassDecl) {
         let name = &class_decl.name.text;
         let fields: Vec<&juxc_ast::FieldDecl> = class_decl.fields.iter().filter(|f| !f.is_static).collect();
-        let mut fmt_body = format!("{name}(");
+        // An anonymous struct has no name to print: `{ x: 1, y: 2 }`, its
+        // shape as it is written (`juxc_ast::anon`).
+        let anon = juxc_ast::anon::is_anon(name);
+        let mut fmt_body = if anon { "{{ ".to_string() } else { format!("{name}(") };
         let mut args = Vec::new();
         for (i, field) in fields.iter().enumerate() {
             if i > 0 {
@@ -2982,7 +2985,7 @@ impl RustEmitter {
                 format!("crate::__jux_show!(&{access})")
             });
         }
-        fmt_body.push(')');
+        fmt_body.push_str(if anon { " }}" } else { ")" });
         self.w.emit_indent();
         self.w.push_str("impl");
         let none: std::collections::HashSet<String> = std::collections::HashSet::new();

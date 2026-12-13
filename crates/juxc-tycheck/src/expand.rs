@@ -48,7 +48,7 @@ pub fn apply_call_expansions(
     if plans.is_empty() {
         return;
     }
-    rewrite_units(units, &Rewrites { plans, components: &HashMap::new(), destructuring: false, anon: None, outer: None, late: None, private: None, awaits: None });
+    rewrite_units(units, &Rewrites { plans, components: &HashMap::new(), destructuring: false, anon: None, outer: None, late: None, private: None, awaits: None, struct_types: None });
 }
 
 /// Rewrite each `task.await()` the checker found (`spans`, call spans) as
@@ -70,6 +70,7 @@ pub fn apply_task_awaits(units: &mut [CompilationUnit], spans: &std::collections
             late: None,
             private: None,
             awaits: Some(spans),
+            struct_types: None,
         },
     );
 }
@@ -81,7 +82,7 @@ pub fn apply_task_awaits(units: &mut [CompilationUnit], spans: &std::collections
 /// field identifier's span. The destructuring temporaries also lose their
 /// written type here (see the `Stmt::VarDecl` arm of the walker).
 pub fn apply_component_names(units: &mut [CompilationUnit], components: &HashMap<Span, String>) {
-    rewrite_units(units, &Rewrites { plans: &HashMap::new(), components, destructuring: true, anon: None, outer: None, late: None, private: None, awaits: None });
+    rewrite_units(units, &Rewrites { plans: &HashMap::new(), components, destructuring: true, anon: None, outer: None, late: None, private: None, awaits: None, struct_types: None });
 }
 
 /// Assert every read of a field `late_fields` gave a nullable slot:
@@ -96,7 +97,7 @@ pub(crate) fn rewrite_late_reads(units: &mut [CompilationUnit], reads: &crate::l
         outer: None,
         late: Some(reads),
         private: None,
-        awaits: None,
+        awaits: None, struct_types: None,
     };
     for unit in units.iter_mut().filter(|u| !u.is_external) {
         for item in &mut unit.items {
@@ -119,7 +120,7 @@ pub(crate) fn rename_private_dispatch(
         outer: None,
         late: None,
         private: Some(walk),
-        awaits: None,
+        awaits: None, struct_types: None,
     };
     for unit in units.iter_mut().filter(|u| !u.is_external) {
         for item in &mut unit.items {
@@ -147,7 +148,7 @@ pub fn rewrite_outer_refs(block: &mut juxc_ast::Block, names: &std::collections:
             outer: Some(names),
             late: None,
             private: None,
-            awaits: None,
+            awaits: None, struct_types: None,
         },
     );
 }
@@ -179,7 +180,7 @@ pub fn lift_anonymous_classes(
             outer: None,
             late: None,
             private: None,
-            awaits: None,
+            awaits: None, struct_types: None,
         },
     );
     anon.into_inner().1
@@ -207,6 +208,35 @@ pub(crate) struct Rewrites<'a> {
     /// `task.await()` calls, by span, each rewritten as `await task` (ASYNC
     /// §18.1.4: the method is the keyword's other spelling).
     awaits: Option<&'a std::collections::HashSet<Span>>,
+    /// The type of each contextual struct value (`{ x: 1, y: 2 }`), by the
+    /// value's span (`juxc_ast::anon`).
+    struct_types: Option<&'a HashMap<Span, (juxc_ast::QualifiedName, Vec<juxc_ast::TypeRef>)>>,
+}
+
+/// Give each contextual struct value `{ x: 1, y: 2 }` the type its place
+/// expects (`types`, by the value's span), worked out by the driver from
+/// the program text before anything resolves names (`juxc_ast::anon`).
+pub fn apply_struct_types(
+    units: &mut [CompilationUnit],
+    types: &HashMap<Span, (juxc_ast::QualifiedName, Vec<juxc_ast::TypeRef>)>,
+) {
+    if types.is_empty() {
+        return;
+    }
+    rewrite_units(
+        units,
+        &Rewrites {
+            plans: &HashMap::new(),
+            components: &HashMap::new(),
+            destructuring: false,
+            anon: None,
+            outer: None,
+            late: None,
+            private: None,
+            awaits: None,
+            struct_types: Some(types),
+        },
+    );
 }
 
 fn rewrite_units(units: &mut [CompilationUnit], plans: &Rewrites<'_>) {
@@ -471,6 +501,12 @@ fn expand_expr(expr: &mut Expr, plans: &Rewrites<'_>) {
             }
         }
         Expr::NewObject(n) => {
+            if let Some((name, generics)) = plans.struct_types.and_then(|t| t.get(&n.span)) {
+                if n.class_name.segments.first().is_some_and(|s| s.text == juxc_ast::anon::CONTEXTUAL) {
+                    n.class_name = name.clone();
+                    n.generic_args = generics.clone();
+                }
+            }
             if let Some(plan) = plans.plans.get(&n.span) {
                 // Constructors share the §S.1.4 lexical-order contract;
                 // `NewObjectExpr` carries its own `eval_order`.

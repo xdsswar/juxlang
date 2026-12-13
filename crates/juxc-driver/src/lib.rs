@@ -235,6 +235,7 @@ pub fn cargo_profile_args(release: bool) -> (Vec<String>, String) {
 }
 
 pub mod annotations;
+mod anon_structs;
 mod anon_lift;
 mod private_dispatch;
 pub mod big_stack;
@@ -357,6 +358,9 @@ fn lex_parse_resolve(
     // before any name is resolved, so it is never checked against APIs the
     // target does not have.
     cfg::apply(&mut units, sources, cfg, diagnostics);
+    // Anonymous structs: one declaration per shape, and each contextual
+    // `{ x: 1 }` given the type its place expects, before names resolve.
+    anon_structs::apply(&mut units, diagnostics);
     let exports = juxc_resolve::PackageExports::collect(&units);
     for (idx, unit) in units.iter().enumerate() {
         let before = diagnostics.len();
@@ -493,6 +497,7 @@ fn analyze_workspace(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts) -> Option<An
     // ordering to map a diagnostic's file index back to the file a person
     // actually opened.
     all_sources.push(crate::annotations::synthesize_registry(&sources, cfg));
+    all_sources.push(anon_structs::home_source());
     // Where the user's own files start in the list: only they are linted.
     let user_start = all_sources.len();
     all_sources.extend(sources);
@@ -583,6 +588,7 @@ fn analyze_workspace(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts) -> Option<An
     // A binary with nothing to run (E0327), said before anything is built.
     diagnostics.extend(build_failure::missing_entry_point(&units, &sources, user_start, &diagnostics, cfg));
 
+    anon_structs::humanize(&mut diagnostics);
     let has_errors = diagnostics
         .iter()
         .any(|d| matches!(d.severity, Severity::Error));
@@ -611,6 +617,8 @@ pub fn compile_native_cfg(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts) -> Nati
     let output = match juxc_native::compile(&a.units, a.user_start, &a.sources) {
         Ok(out) => Some(out),
         Err(diags) => {
+            let mut diags = diags;
+            anon_structs::humanize(&mut diags);
             a.diagnostics.extend(diags);
             None
         }
@@ -651,6 +659,7 @@ pub fn compile_workspace_test_cfg(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts)
     // ordering to map a diagnostic's file index back to the file a person
     // actually opened.
     all_sources.push(crate::annotations::synthesize_registry(&sources, cfg));
+    all_sources.push(anon_structs::home_source());
     // Where the user's own files start in the list: only they are linted.
     let user_start = all_sources.len();
     all_sources.extend(sources);
@@ -729,6 +738,8 @@ pub fn compile_workspace_test_cfg(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts)
             juxc_backend_rust::lower_workspace_test,
         ))
     };
+    let mut diagnostics = diagnostics;
+    anon_structs::humanize(&mut diagnostics);
     Ok(CompileResult { crate_, diagnostics, sources })
 }
 
@@ -822,6 +833,7 @@ pub fn check_workspace_cfg(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts) -> Che
     // ordering to map a diagnostic's file index back to the file a person
     // actually opened.
     all_sources.push(crate::annotations::synthesize_registry(&sources, cfg));
+    all_sources.push(anon_structs::home_source());
     // Where the user's own files start in the list: only they are linted.
     let user_start = all_sources.len();
     all_sources.extend(sources);
@@ -892,6 +904,7 @@ pub fn check_workspace_cfg(sources: Vec<SourceFile>, cfg: &cfg::CfgFacts) -> Che
     // A binary with nothing to run is E0327 here too, the rule the build
     // applies (a library member stays valid: the facts say which it is).
     diagnostics.extend(build_failure::missing_entry_point(&units, &sources, user_start, &diagnostics, cfg));
+    anon_structs::humanize(&mut diagnostics);
 
     CheckResult {
         diagnostics,
